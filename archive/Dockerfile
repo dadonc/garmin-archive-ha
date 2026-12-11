@@ -18,4 +18,5 @@ COPY --from=collector /opt/garmin/LICENSE /opt/garmin/LICENSE
 COPY --from=grafana /usr/share/grafana /opt/grafana
 ENV PATH=/opt/garmin/.venv/bin:/usr/lib/postgresql/15/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY . /opt/archive/
+RUN python -m compileall -q /opt/archive && python -c "import collector, server"
 ENTRYPOINT ["python", "boot.py"]

@@ -231,6 +231,7 @@ def main():
     ge = dict(
         base,
         HOME=str(DATA / "grafana"),
+        GF_LOG_LEVEL="warn",
         GF_PATHS_DATA=str(DATA / "grafana"),
         GF_PATHS_LOGS=str(DATA / "grafana"),
         GF_PATHS_PLUGINS=str(DATA / "grafana" / "plugins"),
@@ -291,7 +292,11 @@ def main():
             )
     while all(p.poll() is None for p in children):
         time.sleep(1)
-    raise RuntimeError("An archive service exited")
+    exited = next(p for p in children if p.poll() is not None)
+    service = Path(
+        exited.args[1] if exited.args[0] == sys.executable else exited.args[0]
+    ).name
+    raise RuntimeError(f"{service} exited with status {exited.returncode}")
 
 
 def stop(*_):

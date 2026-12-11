@@ -243,7 +243,7 @@ def generate(folder, prefix):
             "schemaVersion": 39,
             "timezone": "browser",
             "editable": False,
-            "time": {"from": "now-30d", "to": "now"},
+            "time": {"from": "now/d" if page == "overview" else "now-30d", "to": "now"},
             "templating": {"list": variables},
             "panels": panels,
             "links": [

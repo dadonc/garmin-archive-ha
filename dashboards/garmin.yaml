@@ -44,7 +44,7 @@ views:
           - sensor.garmin_overnight_hrv
           - sensor.garmin_resting_heart_rate
       - type: statistics-graph
-        title: Schlafdauer
+        title: Schlafdauer · 7 Tage
         period: day
         days_to_show: 7
         chart_type: line
@@ -54,7 +54,7 @@ views:
           - entity: garmin_archive:sleep_hours
             name: Schlafdauer
       - type: statistics-graph
-        title: Schlafscore
+        title: Schlafscore · 7 Tage
         period: day
         days_to_show: 7
         chart_type: line
@@ -64,7 +64,7 @@ views:
           - entity: garmin_archive:sleep_score
             name: Schlafscore
       - type: statistics-graph
-        title: Nächtliche HRV
+        title: Nächtliche HRV · 7 Tage
         period: day
         days_to_show: 7
         chart_type: line
@@ -74,7 +74,17 @@ views:
           - entity: garmin_archive:overnight_hrv
             name: Nächtliche HRV
       - type: statistics-graph
-        title: Schlafdauer
+        title: Ruhepuls · 7 Tage
+        period: day
+        days_to_show: 7
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:resting_heart_rate
+            name: Ruhepuls
+      - type: statistics-graph
+        title: Schlafdauer · 30 Tage
         period: day
         days_to_show: 30
         chart_type: line
@@ -84,7 +94,7 @@ views:
           - entity: garmin_archive:sleep_hours
             name: Schlafdauer
       - type: statistics-graph
-        title: Schlafscore
+        title: Schlafscore · 30 Tage
         period: day
         days_to_show: 30
         chart_type: line
@@ -94,7 +104,7 @@ views:
           - entity: garmin_archive:sleep_score
             name: Schlafscore
       - type: statistics-graph
-        title: Nächtliche HRV
+        title: Nächtliche HRV · 30 Tage
         period: day
         days_to_show: 30
         chart_type: line
@@ -104,7 +114,17 @@ views:
           - entity: garmin_archive:overnight_hrv
             name: Nächtliche HRV
       - type: statistics-graph
-        title: Schlafdauer
+        title: Ruhepuls · 30 Tage
+        period: day
+        days_to_show: 30
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:resting_heart_rate
+            name: Ruhepuls
+      - type: statistics-graph
+        title: Schlafdauer · 365 Tage
         period: day
         days_to_show: 365
         chart_type: line
@@ -114,7 +134,7 @@ views:
           - entity: garmin_archive:sleep_hours
             name: Schlafdauer
       - type: statistics-graph
-        title: Schlafscore
+        title: Schlafscore · 365 Tage
         period: day
         days_to_show: 365
         chart_type: line
@@ -124,7 +144,7 @@ views:
           - entity: garmin_archive:sleep_score
             name: Schlafscore
       - type: statistics-graph
-        title: Nächtliche HRV
+        title: Nächtliche HRV · 365 Tage
         period: day
         days_to_show: 365
         chart_type: line
@@ -133,6 +153,16 @@ views:
         entities:
           - entity: garmin_archive:overnight_hrv
             name: Nächtliche HRV
+      - type: statistics-graph
+        title: Ruhepuls · 365 Tage
+        period: day
+        days_to_show: 365
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:resting_heart_rate
+            name: Ruhepuls
   - title: Herz & Stress
     path: herz
     icon: mdi:heart-pulse

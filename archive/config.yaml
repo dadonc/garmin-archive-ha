@@ -14,7 +14,7 @@ panel_title: Garmin Grafana
 panel_icon: mdi:chart-timeline-variant
 backup: cold
 map:
-  - type: addon_config
+  - type: app_config
     read_only: true
 options:
   owner_user_id: ''

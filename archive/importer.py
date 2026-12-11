@@ -98,7 +98,7 @@ def inventory(path):
                     counts[kind] += 1
                     if kind == "activity":
                         local_days[instant(row["startTimeGmt"])] = day
-            except ValueError, KeyError, TypeError:
+            except (ValueError, KeyError, TypeError):
                 counts["unreadable_json"] += 1
         for _, src in members(archive, fits=True):
             counts["fit_files"] += 1
@@ -126,7 +126,7 @@ def inventory(path):
                         )
                         if isinstance(stamp, datetime):
                             dates.add(instant(stamp).astimezone(ZONE).date())
-            except FitParseError, ValueError, KeyError, TypeError:
+            except (FitParseError, ValueError, KeyError, TypeError):
                 counts["unreadable_fit"] += 1
     selected = set()
     if dates:

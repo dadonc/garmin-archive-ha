@@ -5,7 +5,8 @@ import json
 import struct
 import sys
 import zipfile
-from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 
 def compute_crc(payload):
@@ -31,7 +32,7 @@ def message(local, global_number, fields, rows):
 
 
 def fixture_fit(at):
-    epoch = int((at - datetime(1989, 12, 31, tzinfo=UTC)).total_seconds())
+    epoch = int((at - datetime(1989, 12, 31, tzinfo=timezone.utc)).total_seconds())
     data = message(
         0,
         18,
@@ -55,7 +56,11 @@ def fixture_fit(at):
 
 
 def generate(path):
-    today = datetime.now(UTC).replace(hour=8, minute=0, second=0, microsecond=0)
+    today = (
+        datetime.now(ZoneInfo("Europe/Berlin"))
+        .replace(hour=8, minute=0, second=0, microsecond=0)
+        .astimezone(timezone.utc)
+    )
     dates = [today - timedelta(days=n) for n in (400, 2, 1, 0)]
     with zipfile.ZipFile(path, "w") as archive:
 
