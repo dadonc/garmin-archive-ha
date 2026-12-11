@@ -51,6 +51,7 @@ def initialize():
                 DO UPDATE SET label=excluded.label,unit=excluded.unit,family=excluded.family,updating=excluded.updating""",
                 catalog_rows(),
             )
+        repair_api_sources(db)
         # Older imports already retain the source nights, including those without a REM field.
         for day, record in db.execute(
             """SELECT r.day,r.document FROM source_record r
@@ -61,6 +62,40 @@ def initialize():
             seconds = sleep_seconds(record)
             if seconds is not None:
                 daily(db, day, {"sleep_hours": seconds / 3600}, "export")
+
+
+def repair_api_sources(db):
+    if not db.execute(
+        "INSERT INTO archive_status VALUES('api_zone_migration','1') ON CONFLICT DO NOTHING RETURNING key"
+    ).fetchone():
+        return
+    rows = [
+        r
+        for (r,) in db.execute(
+            "SELECT document FROM source_record WHERE family='power_zones' AND day IS NULL ORDER BY digest"
+        )
+    ]
+    defaults = [
+        r
+        for r in rows
+        if str(r.get("sport", "")).lower() in {"default", "", "all", "generic"}
+    ]
+    for row in rows:
+        if str(row.get("sport", "")).lower() != "cross_country_skiing":
+            continue
+        observe(db, "power_zones", row, None, None, "export")
+        for i in range(1, 8):
+            field = f"zone{i}Floor"
+            if field in row and not any(field in d for d in defaults):
+                db.execute(
+                    "DELETE FROM summary_snapshot WHERE metric=%s AND value=%s",
+                    (f"power_zones_default_{i}", Jsonb(row[field])),
+                )
+    for row in defaults:
+        observe(db, "power_zones", row, None, None, "export")
+    db.execute(
+        "DELETE FROM family_check WHERE family IN ('biometrics','power_zones','personal_records')"
+    )
 
 
 def instant(value):

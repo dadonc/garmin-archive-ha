@@ -15,6 +15,8 @@ Start with `export_mode: pilot`. The pilot covers the earliest and most recent m
 
 In **Datenabdeckung**, **Automatisch · API bestätigt** means the collector received that exact field on this account. A successful request with an empty result leaves the field unconfirmed. **Private Datenquellen** separates recordings and device originals from household summary sensors. New daily wellness files, snapshots and ECGs use the existing Garmin login. Account settings and personal records refresh every six hours. Old export readings remain available when an endpoint has no value.
 
+The collector requests each new recorded workout's original FIT file. The coverage table reports separate evidence for GPS, laps or splits, running dynamics and swim lengths. A pool swim can have lengths without a GPS track. Daily hydration totals come from Connect. The amount of an individual drink and the sweat estimate attached to that entry require a log with individual entries. Keep an account export for original device ECG binaries and device files outside Garmin's daily download.
+
 Before selecting `full`, measure the change in app disk use, HA history, peak temporary space for the buffered upload and nested archives and automatic backup size. Budget for local retention, one year of growth and a 25% free-space reserve. The full import writes per-file checkpoints, then fills cloud dates at a paced rate. `cloud_start` overrides the starting date. Historical detail varies by Garmin device, export format, and the cloud's archive availability. Unknown fields and intervals stay empty. A missing detailed stream can coexist with a complete daily total. Unplugging a data disk while the database is running can cause corruption.
 
 ## Backup and recovery

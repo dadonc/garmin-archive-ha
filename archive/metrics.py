@@ -714,8 +714,15 @@ field(
     latest=True,
 )
 for fam, unit, count in [("hr_zones", "bpm", 5), ("power_zones", "W", 7)]:
-    for sport in ("running", "cycling", "default"):
-        label = SPORTS.get(sport, "Standard")
+    sports = ["running", "cycling", "default"]
+    if fam == "power_zones":
+        sports.append("cross_country_skiing")
+    for sport in sports:
+        label = (
+            "Skilanglauf"
+            if sport == "cross_country_skiing"
+            else SPORTS.get(sport, "Standard")
+        )
         for zone in range(1, count + 1):
             field(
                 fam + "_" + sport,

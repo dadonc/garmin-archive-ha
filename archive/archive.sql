@@ -59,6 +59,7 @@ CREATE INDEX IF NOT EXISTS source_record_day ON source_record(family,day);
 
 CREATE TABLE IF NOT EXISTS api_seen(metric text PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS api_file(digest text PRIMARY KEY REFERENCES original_fit);
+CREATE TABLE IF NOT EXISTS api_workout_check(id text PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS api_personal_record(id text PRIMARY KEY, day date NOT NULL, document jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS api_ecg(id text PRIMARY KEY REFERENCES ecg_record);
 CREATE TABLE IF NOT EXISTS api_snapshot(id text PRIMARY KEY, day date NOT NULL, document jsonb NOT NULL, epochs jsonb, fit_digest text REFERENCES original_fit);

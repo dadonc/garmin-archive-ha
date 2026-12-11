@@ -61,6 +61,7 @@ CLOUD_FAMILIES = set(CLOUD_READERS) | {
     "power_zones_default",
     "power_zones_running",
     "power_zones_cycling",
+    "power_zones_cross_country_skiing",
     "daily",
     "sleep",
     "respiration",
@@ -184,14 +185,19 @@ def catalog_rows():
     for k, (label, unit, _) in METRICS.items():
         families = ORIGINS.get(k, set())
         live = k in LEGACY or bool(families & CLOUD_FAMILIES)
+        updating = (
+            "API eingerichtet · Feld bisher unbestätigt"
+            if live
+            else "Export erforderlich"
+        )
+        if k in {"estimated_event_sweat_loss", "hydration_last_drink"}:
+            updating = "Export erforderlich · einzelner Protokolleintrag"
         yield (
             k,
             label,
             unit,
             FAMILIES.get(k, "training" if "workout" in k else "daily"),
-            "API eingerichtet · bisher nur Export belegt"
-            if live
-            else "Export erforderlich",
+            updating,
         )
 
 
@@ -227,9 +233,11 @@ def observe(db, family, row, day, stamp, source, audit=None, *, api_fit=False):
         )
     if family in ("hr_zones", "power_zones"):
         sport = str(row.get("sport", "")).lower()
-        if sport not in ("running", "cycling", "default", "", "all", "generic"):
+        if sport in ("", "all", "generic"):
+            sport = "default"
+        if family + "_" + sport not in FIELDS:
             return
-        family += "_" + (sport if sport in ("running", "cycling") else "default")
+        family += "_" + sport
     fields = FIELDS.get(family, {})
     values = {}
     for path, v in scalar_paths(normalized(family, row)):

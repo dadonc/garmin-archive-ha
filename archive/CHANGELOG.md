@@ -1,3 +1,7 @@
+# 0.3.1
+
+Read dated biometric thresholds and metric profile settings. Correct previously misclassified cross-country skiing power zones using the archived source sport. Preserve genuine default zones and personal-record metadata. Datenabdeckung identifies individual hydration log entries that require an export and tracks original workout routes, laps, running dynamics and swim lengths individually.
+
 # 0.3.0
 
 Collect daily Garmin wellness FITs, ECGs, Health Snapshots, Health Status, zones, personal records, biometric settings, weekly running tolerance and the recorded HRV baseline. Detailed recordings stay private. Datenabdeckung identifies individual fields actually received through the API and shows where an export is still needed.

@@ -21,7 +21,14 @@ from connect_sources import (
 from importer import import_export, inventory
 from psycopg.types.json import Jsonb
 
-from archive import connect, daily, initialize, projection, sleep_seconds
+from archive import (
+    connect,
+    daily,
+    initialize,
+    projection,
+    repair_api_sources,
+    sleep_seconds,
+)
 
 os.environ.update(
     POSTGRES_HOST="127.0.0.1",
@@ -180,12 +187,17 @@ responses = {
         "summary": {"detailId": "synthetic-api", "startTime": 1675285200000},
         "reading": {"samples": [1, 2], "sampleRate": 100},
     },
-    "get_current_biometrics": {"functionalThresholdPower": 145, "height": 175},
+    "get_current_biometrics": {
+        "functionalThresholdPower": {"value": 145, "bioDate": "2023-01-03"},
+        "height": {"value": 175, "bioDate": "2023-01-04"},
+    },
+    "get_user_profile": {"userData": {"height": 175, "weight": 72000}},
     "get_latest_weight": {"calendarDate": str(day), "weight": 72000},
     "get_heart_rate_zones": [
         {"sport": "RUNNING", "zone1Floor": 85},
         {"sport": "OTHER_SPORT", "zone1Floor": 321},
     ],
+    "get_power_zones": [{"sport": "CROSS_COUNTRY_SKIING", "zone1Floor": 64}],
     "get_personal_record": [
         {
             "id": 123,
@@ -220,6 +232,7 @@ with connect() as db:
         ):
             handler(db, read_source, day)
         zones(db, read_source, day, "hr_zones", "get_heart_rate_zones")
+        zones(db, read_source, day, "power_zones", "get_power_zones")
     proofs = {r[0] for r in db.execute("SELECT metric FROM api_seen")}
     assert {
         "health_skin_temp",
@@ -228,6 +241,8 @@ with connect() as db:
         "snapshot_stress_avg",
         "private:personal_records",
         "hr_zones_running_1",
+        "power_zones_cross_country_skiing_1",
+        "profile_height",
         "profile_weight",
         "ftp",
         "run_week_distance",
@@ -235,6 +250,7 @@ with connect() as db:
     } <= proofs
     assert {
         "hr_zones_default_1",
+        "power_zones_default_1",
         "hydration_last_drink",
         "estimated_event_sweat_loss",
         "private:snapshot_fit",
@@ -243,9 +259,30 @@ with connect() as db:
     assert db.execute("SELECT count(*) FROM api_ecg").fetchone() == (1,)
     assert db.execute("SELECT count(*) FROM api_personal_record").fetchone() == (1,)
     assert db.execute(
+        "SELECT day,value FROM summary_value WHERE metric='ftp' AND source='cloud'"
+    ).fetchall() == [(date(2023, 1, 3), 145)]
+    assert db.execute(
+        "SELECT count(*) FROM metric_catalog WHERE metric IN ('hydration_last_drink','estimated_event_sweat_loss') AND updating LIKE 'Export erforderlich%'"
+    ).fetchone() == (2,)
+    assert db.execute(
         "SELECT value FROM summary_value WHERE day=%s AND metric='profile_weight' AND source='cloud'",
         (day,),
     ).fetchone() == (72,)
+    db.execute("DELETE FROM archive_status WHERE key='api_zone_migration'")
+    db.execute("""INSERT INTO source_record VALUES ('test-ski','power_zones',NULL,'{"sport":"CROSS_COUNTRY_SKIING","zone1Floor":64,"zone2Floor":80}'),
+                    ('test-default','power_zones',NULL,'{"sport":"DEFAULT","zone1Floor":72}')""")
+    db.execute(
+        """INSERT INTO summary_snapshot VALUES ('power_zones_default_1','64',now()),('power_zones_default_2','80',now())"""
+    )
+    repair_api_sources(db)
+    repair_api_sources(db)
+    assert db.execute(
+        "SELECT metric,value FROM summary_snapshot WHERE metric LIKE 'power_zones_%' ORDER BY 1"
+    ).fetchall() == [
+        ("power_zones_cross_country_skiing_1", 64),
+        ("power_zones_cross_country_skiing_2", 80),
+        ("power_zones_default_1", 72),
+    ]
     assert all(
         "synthetic-api" not in str(row) and "synthetic-session" not in str(row)
         for row in projection(db)

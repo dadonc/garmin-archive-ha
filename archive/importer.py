@@ -246,6 +246,7 @@ def fit_data(
                 audit,
                 api_fit=api_fit,
             )
+        proof = {"private:workout_fit"}
         for kind in ("record", "lap", "length", "split", "split_summary"):
             points = []
             occurrences = Counter()
@@ -256,6 +257,20 @@ def fit_data(
                 ) or values.get("timestamp")
                 fields = detail_fields(values)
                 if stamp and fields:
+                    if kind in ("lap", "split", "split_summary"):
+                        proof.add("private:workout_laps")
+                    if kind == "length":
+                        proof.add("private:swim_lengths")
+                    if kind == "record":
+                        if {"latitude", "longitude"} <= fields.keys():
+                            proof.add("private:workout_gps")
+                        if fields.keys() & {
+                            "stance_time",
+                            "vertical_oscillation",
+                            "vertical_ratio",
+                            "step_length",
+                        }:
+                            proof.add("private:running_dynamics")
                     if kind == "record":
                         seq = occurrences[stamp]
                         occurrences[stamp] += 1
@@ -265,6 +280,13 @@ def fit_data(
                     """INSERT INTO workout_point VALUES(%s,%s,%s,%s,%s) ON CONFLICT
                 (workout_id,kind,stamp,seq) DO UPDATE SET fields=workout_point.fields || excluded.fields""",
                     points,
+                )
+        if api_fit:
+            api_seen(db, proof)
+            if activity_id:
+                db.execute(
+                    "INSERT INTO api_workout_check VALUES(%s) ON CONFLICT DO NOTHING",
+                    (activity_id,),
                 )
         return True
     anchor = None

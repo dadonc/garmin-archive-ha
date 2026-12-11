@@ -8,7 +8,11 @@ import zipfile
 from datetime import UTC, datetime, timedelta
 
 from fit_records import FitDecodeError
-from garminconnect import GarminConnectAuthenticationError, GarminConnectConnectionError
+from garminconnect import (
+    Garmin,
+    GarminConnectAuthenticationError,
+    GarminConnectConnectionError,
+)
 from importer import fit_data, members, sample_rows
 from observations import (
     api_seen,
@@ -198,6 +202,8 @@ def tolerance_week(db, read, day):
 def hydration_log(db, read, day):
     data = read("get_hydration_all_data", str(day))
     save_schema(db, "hydration_log", data)
+    if isinstance(data, dict) and local_day(data, "hydration") == day:
+        observe(db, "hydration", data, day, observation_time(data, day), "cloud")
     for row in objects(data):
         # A daily total or a container size is not an individual logged drink.
         if not row.get("persistedTimestampGMT") and not row.get("timestampLocal"):
@@ -214,10 +220,44 @@ def hydration_log(db, read, day):
 def profile(db, read, day):
     obj = read("get_current_biometrics") or {}
     save_schema(db, "biometrics", obj)
-    stamp = datetime.now(UTC)
-    for row in objects(obj):
-        observe(db, "biometrics", row, day, stamp, "cloud")
-        observe(db, "bio_history", row, day, stamp, "cloud")
+    for key in (
+        "functionalThresholdPower",
+        "lactateThresholdHeartRate",
+        "lactateThresholdSpeed",
+    ):
+        sample = obj.get(key)
+        if not isinstance(sample, dict):
+            sample = {"value": sample}
+        if number(sample.get("value")):
+            own = local_day({"calendarDate": sample.get("bioDate")}, "biometrics")
+            observe(
+                db,
+                "biometrics",
+                {key: sample["value"]},
+                own,
+                observation_time(sample, own) if own else None,
+                "cloud",
+            )
+    settings = optional_detail(read, "get_user_profile") or {}
+    user = settings.get("userData") or {}
+    for key in ("height", "weight"):
+        value = user.get(key)
+        if not number(value) or value <= 0:
+            continue
+        sample = obj.get(key)
+        own = None
+        if isinstance(sample, dict) and sample.get("value") == value:
+            own = local_day({"calendarDate": sample.get("bioDate")}, "bio_history")
+        # userData has fixed metric units (cm, g), independent of display preferences.
+        data = {key: {"weight": value} if key == "weight" else value}
+        observe(
+            db,
+            "bio_history",
+            data,
+            own,
+            observation_time({}, own) if own else None,
+            "cloud",
+        )
     # The weight service returns dated measurements in grams.
     weight = read("get_latest_weight", str(day)) or {}
     for row in objects(weight):
@@ -246,7 +286,11 @@ def records(db, read, day):
     save_schema(db, "personal_records", rows)
     for row in objects(rows):
         uid = row.get("personalRecordId", row.get("id"))
-        kind = row.get("personalRecordType", row.get("typeId"))
+        kind = (
+            row.get("personalRecordType")
+            or row.get("prTypeLabelKey")
+            or row.get("typeId")
+        )
         local = row.get("prStartTimeLocal") or row.get("actStartDateTimeLocal")
         utc = (
             row.get("prStartTimeGMT")
@@ -276,6 +320,28 @@ def records(db, read, day):
             (str(uid), own, Jsonb(doc)),
         )
         api_seen(db, ["private:personal_records"])
+
+
+def workout_evidence(db, read, day):
+    # One original per previously archived sport proves which detailed fields the API serves.
+    for uid, own in db.execute("""SELECT DISTINCT ON (sport_group) garmin_id,day
+            FROM workout WHERE garmin_id IS NOT NULL ORDER BY sport_group,day DESC,id DESC""").fetchall():
+        if db.execute("SELECT 1 FROM api_workout_check WHERE id=%s", (uid,)).fetchone():
+            continue
+        blob = optional_detail(
+            read, "download_activity", uid, Garmin.ActivityDownloadFormat.ORIGINAL
+        )
+        if blob:
+            with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+                for _, stream in members(archive, fits=True):
+                    if fit_data(
+                        db,
+                        io.BytesIO(stream.read()),
+                        activity_id=uid,
+                        source_day=own,
+                        api_fit=True,
+                    ):
+                        break
 
 
 def step_intervals(db, read, day):
@@ -337,6 +403,7 @@ DATED = {
     "pulse_ox": pulse_ox,
 }
 ACCOUNT = {
+    "activity_original": workout_evidence,
     "biometrics": profile,
     "hr_zones": lambda db, r, d: zones(db, r, d, "hr_zones", "get_heart_rate_zones"),
     "power_zones": lambda db, r, d: zones(db, r, d, "power_zones", "get_power_zones"),

@@ -162,12 +162,12 @@ def generate(folder, prefix):
     daily["training"] = [
         panel(
             "Persönliche Rekorde in Garmin Connect",
-            """SELECT day AS Datum,document->>'personalRecordType' AS Rekord, document->>'value' AS Garmin_Quellwert,
-            document->>'current' AS Aktuell,document->>'confirmed' AS Bestätigt FROM (
-              SELECT day,document FROM api_personal_record
-              UNION ALL SELECT day,document FROM source_record r WHERE family='personal_records'
-              AND NOT EXISTS (SELECT 1 FROM api_personal_record a WHERE a.id=r.document->>'personalRecordId')
-            ) combined ORDER BY day DESC""",
+            """SELECT coalesce(a.day,r.day) AS Datum,coalesce(r.document->>'personalRecordType',a.document->>'personalRecordType') AS Rekord,
+            coalesce(a.document->>'value',r.document->>'value') AS Garmin_Quellwert,
+            coalesce(a.document->>'current',r.document->>'current') AS Aktuell,
+            coalesce(a.document->>'confirmed',r.document->>'confirmed') AS Bestätigt,a.document->>'status' AS API_Status
+            FROM (SELECT * FROM source_record WHERE family='personal_records') r
+            FULL JOIN api_personal_record a ON a.id=r.document->>'personalRecordId' ORDER BY Datum DESC""",
             "table",
         )
     ]
@@ -344,6 +344,10 @@ def generate(folder, prefix):
                  ('private:snapshot_fit','Health Snapshot · FIT-Datei',true),
                  ('private:personal_records','Persönliche Rekorde',true),
                  ('private:workout_fit','Aktivitäten · Original-FIT',true),
+                 ('private:workout_gps','Aktivitäten · GPS-Strecke',true),
+                 ('private:workout_laps','Aktivitäten · Runden und Splits',true),
+                 ('private:running_dynamics','Laufen · Laufdynamik im Zeitverlauf',true),
+                 ('private:swim_lengths','Schwimmen · einzelne Bahnen',true),
                  ('detail:steps_interval','Schritte je Garmin-Zeitintervall',true),
                  ('detail:monitoring_steps','Schritte aus der FIT-Aufzeichnung',true),
                  ('detail:spo2','Pulse Ox · Einzelmessungen',true),
