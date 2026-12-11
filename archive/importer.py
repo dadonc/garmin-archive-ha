@@ -66,6 +66,8 @@ def records(src, kind):
             continue
         if kind == "activity":
             yield from row.get("summarizedActivitiesExport", [])
+        elif kind == "personal_records":
+            yield from row.get("personalRecords", [])
         else:
             yield row
 

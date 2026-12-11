@@ -1,9 +1,11 @@
 """Normalize explicitly publishable fields and audit the remaining source schema."""
 
 import math
+import os
 import re
 from datetime import UTC, date, datetime, time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from metrics import (
     CLOUD_READERS,
@@ -18,6 +20,7 @@ from metrics import (
 from psycopg.types.json import Jsonb
 
 JSON_KINDS = {
+    "personalrecord": "personal_records",
     "udsfile": "daily",
     "sleepdata": "sleep",
     "summarizedactivities": "activity",
@@ -81,6 +84,15 @@ def local_day(row, family):
     value = row.get("calendarDate") or row.get("asOfDateGmt")
     if family == "bio_history":
         value = (row.get("metaData") or {}).get("calendarDate", value)
+    if family == "personal_records":
+        value = row.get("prStartTimeLocal")
+        utc = row.get("prStartTimeGMT") or row.get("createdDate")
+        if not value and utc:
+            return (
+                timestamp(utc)
+                .astimezone(ZoneInfo(os.getenv("TZ", "Europe/Berlin")))
+                .date()
+            )
     if family == "ecg":
         value = row["summary"].get("startTimeLocal")
     if value is None:

@@ -67,6 +67,26 @@ def generate(path):
         def add(key, data):
             archive.writestr(key, json.dumps(data))
 
+        # Larger than Supervisor's buffered-request limit.
+        archive.writestr(
+            "transfer-padding.bin", bytes(6 * 1024**2), compress_type=zipfile.ZIP_STORED
+        )
+        add(
+            "DI-Connect-Fitness/personalRecord.json",
+            [
+                {
+                    "personalRecords": [
+                        {
+                            "prStartTimeGMT": dates[-1].isoformat(),
+                            "personalRecordType": "Best 1km Run",
+                            "value": 300,
+                            "confirmed": True,
+                            "current": True,
+                        }
+                    ]
+                }
+            ],
+        )
         add(
             "DI-Connect-Aggregator/UDSFile.json",
             [

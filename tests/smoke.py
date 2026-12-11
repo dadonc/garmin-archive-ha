@@ -140,6 +140,8 @@ def run():
             assert "error" not in result, (d, p["title"], result.get("error"))
             if p["title"] == "Schritte und Ziel":
                 assert 4103 in result["frames"][0]["data"]["values"][1]
+            if p["title"] == "Persönliche Rekorde in Garmin Connect":
+                assert "Best 1km Run" in result["frames"][0]["data"]["values"][1]
             if p["title"] == "GPS-Strecke":
                 assert len(result["frames"][0]["data"]["values"][0]) == 3
     print(

@@ -1,3 +1,7 @@
+# 0.2.2
+
+Enable large request streaming in the HAOS Supervisor manifest. Add private Garmin Connect personal records to the activity archive.
+
 # 0.2.1
 
 Accept streamed ZIP uploads through Home Assistant ingress. The native integration from 0.2.0 is compatible.

@@ -159,7 +159,15 @@ def generate(folder, prefix):
           WHERE id=${recording:sqlstring} ORDER BY n""",
         ),
     ]
-    daily["training"] = []
+    daily["training"] = [
+        panel(
+            "Persönliche Rekorde in Garmin Connect",
+            """SELECT day AS Datum,document->>'personalRecordType' AS Rekord, document->>'value' AS Garmin_Quellwert,
+            document->>'current' AS Aktuell,document->>'confirmed' AS Bestätigt FROM source_record
+            WHERE family='personal_records' ORDER BY day DESC""",
+            "table",
+        )
+    ]
     for period, label in (("week", "Woche"), ("month", "Monat"), ("year", "Jahr")):
         daily["training"].append(
             panel(

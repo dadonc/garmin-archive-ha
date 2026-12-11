@@ -2,6 +2,8 @@
 # Run from the standalone package repository with the local garmin-archive:pilot image.
 set -euo pipefail
 root=$(pwd)
+# Supervisor otherwise buffers POSTs with its default request-size limit.
+grep -qx 'ingress_stream: true' archive/config.yaml
 work=$(mktemp -d)
 project="garminpilot${RANDOM}"
 cd "$work"
