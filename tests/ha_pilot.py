@@ -5,14 +5,14 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 
 from homeassistant import config_entries, loader
 from homeassistant.bootstrap import async_load_base_functionality
 from homeassistant.components.recorder import get_instance
-from homeassistant.helpers.recorder import async_initialize_recorder
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.recorder import async_initialize_recorder
 from homeassistant.setup import async_setup_component
 
 

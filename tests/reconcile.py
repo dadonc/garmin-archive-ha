@@ -3,13 +3,13 @@
 import os
 import tempfile
 import zipfile
-from datetime import UTC, datetime
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from archive import connect, projection, daily
-from importer import import_export, inventory
 from collector import backfill_days, fetch_day
+from importer import import_export, inventory
+
+from archive import connect, daily, projection
 
 os.environ.update(
     POSTGRES_HOST="127.0.0.1",

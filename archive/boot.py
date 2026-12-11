@@ -14,8 +14,8 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 import psycopg
-from psycopg import sql
 from dashboards import generate
+from psycopg import sql
 
 DATA = Path("/data")
 RUN = Path("/run/archive")
@@ -121,7 +121,7 @@ def main():
             "postgres",
         )
         for _ in range(120):
-            if subprocess.run(["pg_isready", "-q"]).returncode == 0:
+            if subprocess.run(["pg_isready", "-q"], check=False).returncode == 0:
                 break
             time.sleep(0.25)
         roles = ""

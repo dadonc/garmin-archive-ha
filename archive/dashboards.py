@@ -1,7 +1,6 @@
 """Provision the German dashboards with local route rendering and a common sports calendar."""
 
 import json
-from pathlib import Path
 
 DS = {"type": "grafana-postgresql-datasource", "uid": "garmin_postgres"}
 PAGES = {

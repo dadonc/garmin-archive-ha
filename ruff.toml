@@ -1,1 +1,4 @@
 target-version = "py313"
+
+[per-file-target-version]
+"tests/pilot_fixture.py" = "py39"

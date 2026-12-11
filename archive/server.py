@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from garminconnect import Garmin
+
 from archive import ZONE, connect, projection
 
 NONCE = secrets.token_urlsafe(32)
@@ -33,7 +34,7 @@ def authenticate(email, password):
         client = Garmin(email=email, password=password, prompt_mfa=code)
         client.login(os.environ["TOKEN_DIR"])
         login_status = "Angemeldet"
-    except Exception as err:
+    except Exception as err:  # noqa: BLE001 - keep provider details out of the setup page
         login_status = "Anmeldung fehlgeschlagen: " + type(err).__name__
     finally:
         login_lock.release()

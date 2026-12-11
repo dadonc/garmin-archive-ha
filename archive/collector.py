@@ -9,6 +9,8 @@ import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from importer import fit_data, import_export, sample_rows, sleep_samples
+
 from archive import (
     ZONE,
     connect,
@@ -20,7 +22,6 @@ from archive import (
     wellness,
     workout,
 )
-from importer import fit_data, import_export, sample_rows, sleep_samples
 
 LOG = logging.getLogger(__name__)
 CONFIG = Path("/data/options.json")
@@ -60,7 +61,7 @@ def fetch_day(client, day, *, pause=time.sleep):
     pause(1)
     activities = client.get_activities_by_date(stamp, stamp)
     if not isinstance(activities, list):
-        raise ValueError("Missing activity response")
+        raise TypeError("Missing activity response")
     points = []
     for key, rows, index in (
         ("heart_rate", heart.get("heartRateValues"), 1),
@@ -257,7 +258,7 @@ def run():
                 )
             delay = 60
             time.sleep(30 if pending else 300)
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - keep the unattended sync worker running
             # Provider errors can contain account details. Only log the exception type.
             LOG.warning("Import will resume: %s", type(err).__name__)
             with connect() as db:

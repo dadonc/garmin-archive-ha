@@ -5,8 +5,8 @@ import json
 import struct
 import sys
 import zipfile
-from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 
 def compute_crc(payload):
