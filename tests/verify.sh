@@ -28,7 +28,7 @@ services:
   supervisor:
     image: python:3.12-slim-bookworm
     command: [python, /test-supervisor.py]
-    volumes: [./supervisor.py:/test-supervisor.py:ro]
+    volumes: [./supervisor.py:/test-supervisor.py:ro, ./source/garmin.zip:/fixture.zip:ro]
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',80),1).close()"]
       interval: 1s

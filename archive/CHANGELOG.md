@@ -1,3 +1,7 @@
+# 0.2.1
+
+Accept streamed ZIP uploads through Home Assistant ingress. The native integration from 0.2.0 is compatible.
+
 # 0.2.0
 
 Adds observed watch summaries, historical field coverage, Garmin FIT profile decoding, private ECG and pool-length views. Existing entity IDs and Garmin sessions are retained.

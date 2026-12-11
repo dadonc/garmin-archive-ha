@@ -53,6 +53,12 @@ def run():
     denied("8099/upload", OWNER, 403, b"private")
     nonce = re.search(r'name=nonce value="([^"]+)"', setup)[1]
     denied("8099/upload", {**OWNER, "X-Garmin-Nonce": nonce}, 400, b"invalid")
+    with open("/fixture.zip", "rb") as source:
+        # HA Core and Supervisor forward incoming bodies as streams without Content-Length.
+        chunks = iter(lambda: source.read(16384), b"")
+        assert json.loads(
+            request("8099/upload", {**OWNER, "X-Garmin-Nonce": nonce}, chunks)
+        ) == {"stored": True}
     key = unescape(re.search(r"<code>([^<]+)</code>", setup)[1])
     headers = {"Authorization": "Bearer " + key}
     for _ in range(60):
