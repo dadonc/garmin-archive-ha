@@ -3,10 +3,13 @@
 import math
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from cloud_fields import ALIASES
 from metrics import (
     CLOUD_READERS,
     FAMILIES,
@@ -118,6 +121,8 @@ def local_day(row, family):
         return None
     if isinstance(value, str):
         return date.fromisoformat(value[:10])
+    if isinstance(value, list) and len(value) == 3:
+        return date(*value)
     return timestamp(value).date()
 
 
@@ -213,7 +218,23 @@ def record_fields(db, family, paths):
         )
 
 
-def api_seen(db, keys):
+_check = ContextVar("garmin_date_check", default=None)
+
+
+@contextmanager
+def date_evidence(day):
+    values = {}
+    token = _check.set((day, values))
+    try:
+        yield values
+    finally:
+        _check.reset(token)
+
+
+def api_seen(db, keys, day=None):
+    check = _check.get()
+    if check and day == check[0] and isinstance(keys, dict):
+        check[1].update(keys)
     if keys:
         db.execute(
             "INSERT INTO api_seen SELECT unnest(%s::text[]) ON CONFLICT DO NOTHING",
@@ -242,6 +263,8 @@ def observe(db, family, row, day, stamp, source, audit=None, *, api_fit=False):
     values = {}
     for path, v in scalar_paths(normalized(family, row)):
         spec = fields.get(path)
+        if source == "cloud" and spec is None:
+            spec = fields.get(ALIASES.get(family, {}).get(path))
         # Free-form text and device identifiers stay out of public states.
         if audit is not None:
             audit[(family, path)] = (
@@ -269,7 +292,7 @@ def observe(db, family, row, day, stamp, source, audit=None, *, api_fit=False):
         ):
             values[key] = v if divisor == 1 else v / divisor
     if source == "cloud" or api_fit:
-        api_seen(db, values)
+        api_seen(db, values, day)
     if not day and values:
         db.execute(
             """INSERT INTO summary_snapshot(metric,value) SELECT key,value FROM jsonb_each(%s)

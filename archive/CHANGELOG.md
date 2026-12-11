@@ -1,3 +1,7 @@
+# 0.3.2
+
+Compare eligible readings on dated export or FIT records with paced Garmin Connect reads, including sparse training observations. Datenabdeckung shows the result for each reference date. Read the daily and sleep service response formats and preserve the original source observations.
+
 # 0.3.1
 
 Read dated biometric thresholds and metric profile settings. Correct previously misclassified cross-country skiing power zones using the archived source sport. Preserve genuine default zones and personal-record metadata. Datenabdeckung identifies individual hydration log entries that require an export and tracks original workout routes, laps, running dynamics and swim lengths individually.

@@ -322,6 +322,7 @@ def generate(folder, prefix):
             SELECT c.label AS Messwert,'sensor.garmin_'||c.metric AS Entität,c.family AS Familie,
             CASE WHEN proof.metric IS NOT NULL THEN 'Automatisch · API bestätigt'
                  WHEN c.metric LIKE 'workout%' THEN 'Automatisch · aus Aktivitäten berechnet'
+                 WHEN EXISTS (SELECT 1 FROM api_field_check t WHERE t.metric=c.metric AND t.result='Kein Feldwert') THEN 'Export belegt · API an Referenztagen ohne Feldwert'
                  ELSE c.updating END AS Aktualisierung,
             min(v.day) AS Beginn,max(v.day) AS Ende,count(v.day) AS Tage,max(v.day)-min(v.day)+1-count(v.day) AS Tage_ohne_Wert
             FROM metric_catalog c LEFT JOIN api_seen proof USING(metric) LEFT JOIN vals v ON c.metric=v.key WHERE v.key IS NOT NULL OR EXISTS (SELECT 1 FROM summary_snapshot u WHERE u.metric=c.metric) GROUP BY c.metric,proof.metric ORDER BY c.label""",
@@ -353,6 +354,12 @@ def generate(folder, prefix):
                  ('detail:spo2','Pulse Ox · Einzelmessungen',true),
                  ('detail:skin_temp_night','Hauttemperatur · Nachtmessungen',true)
                 ) s(metric,label,automatic) LEFT JOIN api_seen a USING(metric) ORDER BY 1""",
+                "table",
+            ),
+            panel(
+                "API-Vergleich mit dem Export",
+                """SELECT c.label AS Messwert,t.metric AS Schlüssel,t.day AS Referenztag,coalesce(t.result,'Ausstehend') AS Ergebnis,t.requests AS Abrufe,t.candidates AS Wertgleiche_Quellfelder
+                FROM api_field_check t JOIN metric_catalog c USING(metric) ORDER BY 1,3""",
                 "table",
             ),
             panel(

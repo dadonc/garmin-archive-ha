@@ -9,7 +9,9 @@ import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from cloud_fields import sleep_record
 from connect_sources import sync_sources
+from field_checks import EXTRA, plan_checks, run_checks, supplements
 from importer import fit_data, import_export, sample_rows, sleep_samples
 from metrics import CLOUD_READERS
 from observations import api_seen, observation_time, observe
@@ -86,7 +88,7 @@ def fetch_day(client, day, *, pause=time.sleep):
                 {**stats, "calendarDate": stats.get("calendarDate") or stamp},
                 "cloud",
             )
-        dto = nights.get("dailySleepDTO") or {}
+        dto = sleep_record(nights)
         if dto:
             sleep(
                 db, {**dto, "calendarDate": dto.get("calendarDate") or stamp}, "cloud"
@@ -249,6 +251,8 @@ def run():
                 client = Garmin()
                 client.login(str(tokens))
             today = datetime.now(ZONE).date()
+            plan_checks()
+            checks_pending = run_checks(client)
             with connect() as db:
                 synced = dict(db.execute("SELECT day,fetched FROM checked_day"))
                 raw = db.execute(
@@ -306,6 +310,19 @@ def run():
                         ).fetchone()
                         if not fresh:
                             collect_family(db, client, family, day)
+            for day in recent:
+                for family in EXTRA:
+                    with connect() as db:
+                        name = "additional_" + family
+                        if not db.execute(
+                            "SELECT 1 FROM family_check WHERE day=%s AND family=%s AND checked>now()-interval '1 hour'",
+                            (day, name),
+                        ).fetchone():
+                            supplements(db, client, family, day, time.sleep)
+                            db.execute(
+                                """INSERT INTO family_check(day,family,result) VALUES(%s,%s,'abgefragt') ON CONFLICT(day,family) DO UPDATE SET result=excluded.result,checked=now()""",
+                                (day, name),
+                            )
             sync_sources(client, today)
             gaps = []
             if first and mode == "full":
@@ -324,7 +341,7 @@ def run():
                     else "Historischer Import",
                 )
             delay = 60
-            time.sleep(30 if pending or gaps else 300)
+            time.sleep(30 if pending or gaps or checks_pending else 300)
         except Exception as err:  # noqa: BLE001 - keep the unattended sync worker running
             # Provider errors can contain account details. Only log the exception type.
             LOG.warning("Import will resume: %s", type(err).__name__)

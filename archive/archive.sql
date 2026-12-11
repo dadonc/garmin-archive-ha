@@ -67,3 +67,6 @@ CREATE TABLE IF NOT EXISTS api_snapshot(id text PRIMARY KEY, day date NOT NULL, 
 INSERT INTO api_seen SELECT DISTINCT metric FROM summary_value WHERE source='cloud' ON CONFLICT DO NOTHING;
 INSERT INTO api_seen SELECT DISTINCT k FROM day_source CROSS JOIN LATERAL jsonb_object_keys(metrics) k WHERE source='cloud' ON CONFLICT DO NOTHING;
 INSERT INTO api_seen SELECT 'private:workout_fit' WHERE EXISTS (SELECT 1 FROM cloud_original) ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS api_field_check(metric text, day date, family text NOT NULL,
+    reference jsonb NOT NULL, result text, requests text, candidates text, PRIMARY KEY(metric,day));

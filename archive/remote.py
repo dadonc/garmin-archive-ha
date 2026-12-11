@@ -1,6 +1,8 @@
 """Paced, date-scoped Garmin requests for observed metric families."""
 
+import re
 import time
+from datetime import date
 
 from metrics import CLOUD_READERS, OCCASIONAL
 from observations import local_day, observation_time, observe
@@ -16,6 +18,10 @@ def dated_rows(family, payload, target):
         if not isinstance(obj, dict):
             return
         own = local_day(obj, family) or day
+        if isinstance(obj.get("date"), str) and re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}", obj["date"]
+        ):
+            own = date.fromisoformat(obj["date"])
         current = {**obj}
         if family == "vo2" and sport:
             current.setdefault("sport", sport)
@@ -24,7 +30,11 @@ def dated_rows(family, payload, target):
         for key, value in obj.items():
             if isinstance(value, (list, dict)):
                 yield from walk(
-                    value, own, key if key in ("running", "cycling") else sport
+                    value,
+                    date.fromisoformat(key)
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", key)
+                    else own,
+                    key if key in ("generic", "running", "cycling") else sport,
                 )
 
     yield from walk(payload, target)

@@ -290,3 +290,74 @@ with connect() as db:
 print(
     "Verified exact per-field API evidence, privacy, units, empty endpoints and repeat sync."
 )
+
+# Compare on the date of the archived reference, even if another date has a value.
+from field_checks import consume, plan_checks, run_checks
+from observations import date_evidence, observe
+
+with connect() as db:
+    with date_evidence(day) as seen:
+        consume(
+            db,
+            "daily",
+            "get_stats",
+            {
+                "calendarDate": str(day),
+                "lowStressDuration": 600,
+                "intensityMinutesGoal": 150,
+            },
+            day,
+        )
+        consume(
+            db,
+            "sleep",
+            "get_daily_sleep",
+            {
+                "dailySleepDTO": {"calendarDate": str(day), "averageSpO2Value": 94},
+                "restlessMomentsCount": 5,
+            },
+            day,
+        )
+        consume(
+            db,
+            "race",
+            "get_race_predictions",
+            [{"calendarDate": "2000-01-01", "time5K": 1550}],
+            day,
+        )
+    assert (
+        seen["stress_low_minutes"] == 10
+        and seen["restless_moments"] == 5
+        and seen["sleep_spo2"] == 94
+        and "race_prediction_5k" not in seen
+    )
+    for d, sec in [(date(2020, 1, 1), 1440), (date(2020, 1, 2), 1420)]:
+        observe(
+            db,
+            "race",
+            {"raceTime5K": sec, "raceTime10K": 3000},
+            d,
+            datetime.combine(d, datetime.min.time(), UTC),
+            "export",
+        )
+plan_checks()
+
+
+class CheckRace:
+    def get_race_predictions(self, start, end, kind):
+        return [{"calendarDate": start, "time5K": 1440}]
+
+
+with connect() as db:
+    db.execute("UPDATE api_field_check SET result='fixture' WHERE family<>'race'")
+run_checks(CheckRace(), pause=lambda _: None)
+with connect() as db:
+    assert db.execute(
+        "SELECT DISTINCT result FROM api_field_check WHERE metric='race_prediction_5k' ORDER BY result"
+    ).fetchall() == [("API-Wert abweichend",), ("Identisch",)]
+    assert db.execute(
+        "SELECT DISTINCT result FROM api_field_check WHERE metric='race_prediction_10k'"
+    ).fetchall() == [("Kein Feldwert",)]
+print(
+    "Verified same-date API comparisons, dated aliases and independently missing fields."
+)

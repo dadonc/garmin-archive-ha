@@ -120,7 +120,7 @@ def daily(db, day, values, source):
     if not values:
         return
     if source == "cloud":
-        api_seen(db, values)
+        api_seen(db, values, day)
     # Stage each source independently so replaying the export cannot undo a cloud correction.
     db.execute(
         """INSERT INTO day_source(day,source,metrics) VALUES (%s,%s,%s)
