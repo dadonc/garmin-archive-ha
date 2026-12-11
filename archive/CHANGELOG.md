@@ -1,3 +1,7 @@
+# 0.2.4
+
+Recover sleep duration when Garmin omits REM and the recorded stages, awake time and unmeasurable time account for the entire sleep window. Existing archives update directly from stored nights and keep their FIT import checkpoints.
+
 # 0.2.3
 
 Read Garmin’s GMT date format in account personal records and retry previously unreadable members when a new importer revisits the export.

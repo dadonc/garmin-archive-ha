@@ -8,8 +8,9 @@ from pathlib import Path
 
 from collector import backfill_days, fetch_day
 from importer import import_export, inventory
+from psycopg.types.json import Jsonb
 
-from archive import connect, daily, projection
+from archive import connect, daily, initialize, projection, sleep_seconds
 
 os.environ.update(
     POSTGRES_HOST="127.0.0.1",
@@ -111,6 +112,31 @@ with connect() as db:
 print(
     "Verified paced cloud ingestion, missing optional metrics, FIT-only inventory and damaged member isolation."
 )
+
+partial_night = {
+    "sleepStartTimestampGMT": "2021-01-02T18:00:00Z",
+    "sleepEndTimestampGMT": "2021-01-03T02:00:00Z",
+    "deepSleepSeconds": 7200,
+    "lightSleepSeconds": 18000,
+    "awakeSleepSeconds": 3000,
+    "unmeasurableSeconds": 600,
+}
+assert sleep_seconds(partial_night) == 25200
+assert sleep_seconds({**partial_night, "awakeSleepSeconds": 0}) is None
+assert sleep_seconds({**partial_night, "unmeasurableSeconds": None}) is None
+assert sleep_seconds({**partial_night, "sleepEndTimestampGMT": "invalid"}) is None
+assert sleep_seconds({**partial_night, "sleepTimeSeconds": 12345}) == 12345
+with connect() as db:
+    db.execute(
+        "INSERT INTO source_record VALUES ('synthetic-partial-night','sleep','2021-01-03',%s)",
+        (Jsonb(partial_night),),
+    )
+for _ in range(2):
+    initialize()
+with connect() as db:
+    assert db.execute(
+        "SELECT metrics->'sleep_hours' FROM day_source WHERE day='2021-01-03' AND source='export'"
+    ).fetchall() == [(7,)]
 
 
 # An old pilot month must not turn a bounded preview into a multi-year cloud import.

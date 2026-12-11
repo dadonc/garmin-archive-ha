@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import psycopg
-from observations import catalog_rows, local_day, observation_time, observe
+from observations import catalog_rows, local_day, observation_time, observe, timestamp
 from psycopg.types.json import Jsonb
 
 ZONE = ZoneInfo(os.getenv("TZ", "Europe/Berlin"))
@@ -44,6 +44,16 @@ def initialize():
                 DO UPDATE SET label=excluded.label,unit=excluded.unit,family=excluded.family,updating=excluded.updating""",
                 catalog_rows(),
             )
+        # Older imports already retain the source nights, including those without a REM field.
+        for day, record in db.execute(
+            """SELECT r.day,r.document FROM source_record r
+            LEFT JOIN day_source d ON d.day=r.day AND d.source='export'
+            WHERE r.family='sleep' AND r.day IS NOT NULL AND NOT coalesce(d.metrics?'sleep_hours',false)
+            ORDER BY r.day,r.digest"""
+        ).fetchall():
+            seconds = sleep_seconds(record)
+            if seconds is not None:
+                daily(db, day, {"sleep_hours": seconds / 3600}, "export")
 
 
 def instant(value):
@@ -91,13 +101,42 @@ def wellness(db, data, source, audit=None):
     daily(db, day, values, source)
 
 
+def sleep_seconds(record):
+    duration = record.get("sleepTimeSeconds")
+    if number(duration):
+        return duration
+    deep, light, rem = (
+        record.get(k)
+        for k in ("deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds")
+    )
+    if not number(deep) or not number(light):
+        return None
+    if number(rem):
+        return deep + light + rem
+    awake, unmeasurable = (
+        record.get("awakeSleepSeconds"),
+        record.get("unmeasurableSeconds"),
+    )
+    if rem is not None or not number(awake) or not number(unmeasurable):
+        return None
+    try:
+        window = timestamp(record["sleepEndTimestampGMT"]) - timestamp(
+            record["sleepStartTimestampGMT"]
+        )
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
+        return None
+    # Only use a partial stage list when it accounts for every second in the window.
+    return (
+        deep + light
+        if window.total_seconds() == deep + light + awake + unmeasurable
+        else None
+    )
+
+
 def sleep(db, record, source, audit=None):
     day = local_day(record, "sleep")
     observe(db, "sleep", record, day, observation_time(record, day), source, audit)
-    stages = ("deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds")
-    seconds = record.get("sleepTimeSeconds")
-    if seconds is None and all(number(record.get(k)) for k in stages):
-        seconds = sum(record[k] for k in stages)
+    seconds = sleep_seconds(record)
     scores = record.get("sleepScores") or {}
     score = (scores.get("overall") or {}).get(
         "value", record.get("overallSleepScore", scores.get("overallScore"))
