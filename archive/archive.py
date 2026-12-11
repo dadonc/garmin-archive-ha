@@ -1,0 +1,189 @@
+"""Private archive and the allowlisted daily projection used by both dashboards."""
+
+import math
+import os
+from datetime import UTC, date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+ZONE = ZoneInfo(os.getenv("TZ", "Europe/Berlin"))
+SPORTS = ("running", "cycling", "walking", "swimming", "strength", "other")
+DAILY = {
+    "steps_today": "totalSteps",
+    "step_goal": "dailyStepGoal",
+    "resting_heart_rate": "restingHeartRate",
+    "average_stress": "averageStressLevel",
+    "body_battery_high": "bodyBatteryHighestValue",
+    "body_battery_low": "bodyBatteryLowestValue",
+    "body_battery": "bodyBatteryMostRecentValue",
+    "body_battery_charged": "bodyBatteryChargedValue",
+}
+
+
+def connect():
+    return psycopg.connect(
+        host=os.environ["POSTGRES_HOST"],
+        port=os.getenv("POSTGRES_PORT", "5432"),
+        dbname=os.environ["POSTGRES_DATABASE"],
+        user=os.environ["POSTGRES_USER"],
+        password=os.environ["POSTGRES_PASSWORD"],
+        sslmode=os.environ["POSTGRES_SSLMODE"],
+    )
+
+
+def initialize():
+    with connect() as db:
+        db.execute(Path(__file__).with_name("archive.sql").read_text())
+
+
+def instant(value):
+    if isinstance(value, (float, int)):
+        return datetime.fromtimestamp(value / 1000, UTC)
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def number(value):
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    )
+
+
+def daily(db, day, values, source):
+    values = {key: value for key, value in values.items() if number(value)}
+    if not values:
+        return
+    # Stage each source independently so replaying the export cannot undo a cloud correction.
+    db.execute(
+        """INSERT INTO day_source(day,source,metrics) VALUES (%s,%s,%s)
+        ON CONFLICT(day,source) DO UPDATE SET metrics=day_source.metrics || excluded.metrics
+        WHERE NOT day_source.metrics @> excluded.metrics""",
+        (day, source, Jsonb(values)),
+    )
+
+
+def wellness(db, data, source):
+    if not data.get("includesWellnessData", True):
+        return
+    values = {k: data.get(v) for k, v in DAILY.items()}
+    for key, field, divisor in [
+        ("distance_today", "totalDistanceMeters", 1000),
+        ("active_minutes", "activeSeconds", 60),
+    ]:
+        if number(data.get(field)):
+            values[key] = data[field] / divisor
+    daily(db, date.fromisoformat(data["calendarDate"]), values, source)
+
+
+def sleep(db, record, source):
+    stages = ("deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds")
+    seconds = record.get("sleepTimeSeconds")
+    if seconds is None and all(number(record.get(k)) for k in stages):
+        seconds = sum(record[k] for k in stages)
+    scores = record.get("sleepScores") or {}
+    score = (scores.get("overall") or {}).get("value", record.get("overallSleepScore"))
+    daily(
+        db,
+        record["calendarDate"],
+        {
+            "sleep_hours": seconds / 3600 if number(seconds) else None,
+            "sleep_score": score,
+            "overnight_hrv": record.get("avgOvernightHrv"),
+        },
+        source,
+    )
+
+
+def sport_group(sport):
+    for group, words in {
+        "running": ("running", "run"),
+        "cycling": ("biking", "cycling", "bicycle"),
+        "walking": ("walking", "hiking"),
+        "swimming": ("swim",),
+        "strength": ("strength",),
+    }.items():
+        if any(w in sport for w in words):
+            return group
+    return "other"
+
+
+def workout(db, uid, start, day, sport, seconds, meters, source):
+    """Match an original FIT to a summary only when a unique candidate agrees."""
+    start = instant(start)
+    row = None
+    if uid is not None:
+        row = db.execute(
+            "SELECT id FROM workout WHERE garmin_id=%s", (str(uid),)
+        ).fetchone()
+    if row is None:
+        matches = db.execute(
+            """SELECT id FROM workout WHERE (garmin_id IS NULL OR %s::text IS NULL)
+            AND sport_group=%s AND abs(extract(epoch from (started-%s)))<=5
+            AND abs(seconds-%s)<=5 ORDER BY id LIMIT 2""",
+            (str(uid) if uid is not None else None, sport_group(sport), start, seconds),
+        ).fetchall()
+        if len(matches) == 1:
+            row = matches[0]
+        elif len(matches) > 1:
+            raise ValueError("ambiguous workout identity")
+    priority = {"fit": 0, "export": 1, "cloud": 2}[source]
+    if row:
+        db.execute(
+            """UPDATE workout SET garmin_id=coalesce(garmin_id,%s),
+            day=CASE WHEN priority<=%s THEN %s ELSE day END,
+            sport=CASE WHEN priority<=%s THEN %s ELSE sport END,
+            seconds=CASE WHEN priority<=%s THEN coalesce(%s,seconds) ELSE seconds END,
+            meters=CASE WHEN priority<=%s THEN coalesce(%s,meters) ELSE meters END,
+            priority=greatest(priority,%s) WHERE id=%s""",
+            (
+                str(uid) if uid is not None else None,
+                priority,
+                day,
+                priority,
+                sport,
+                priority,
+                seconds,
+                priority,
+                meters,
+                priority,
+                row[0],
+            ),
+        )
+        return row[0]
+    return db.execute(
+        """INSERT INTO workout(garmin_id,started,day,sport,sport_group,seconds,meters,priority)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (
+            str(uid) if uid is not None else None,
+            start,
+            day,
+            sport,
+            sport_group(sport),
+            seconds,
+            meters,
+            priority,
+        ),
+    ).fetchone()[0]
+
+
+def mark(db, key, value):
+    db.execute(
+        "INSERT INTO archive_status VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, value),
+    )
+
+
+def projection(db, since=None, until=None):
+    rows = db.execute(
+        """SELECT day,metrics FROM ha_daily WHERE day BETWEEN coalesce(%s::date,'-infinity') AND
+        coalesce(%s::date,'infinity') ORDER BY day""",
+        (since, until),
+    ).fetchall()
+    return [{"day": day.isoformat(), "metrics": metrics} for day, metrics in rows]

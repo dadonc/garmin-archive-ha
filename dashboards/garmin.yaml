@@ -1,0 +1,374 @@
+title: Garmin
+views:
+  - title: Heute
+    path: heute
+    icon: mdi:watch
+    cards:
+      - type: entities
+        entities:
+          - sensor.garmin_steps_today
+          - sensor.garmin_step_goal
+          - sensor.garmin_distance_today
+          - sensor.garmin_active_minutes
+          - sensor.garmin_body_battery
+          - sensor.garmin_sleep_hours
+          - sensor.garmin_last_sync
+      - type: statistics-graph
+        title: Schritte pro Tag
+        period: day
+        days_to_show: 30
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:steps_today
+            name: Schritte heute
+      - type: statistics-graph
+        title: Schritte pro Monat
+        period: month
+        days_to_show: 365
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:steps_today
+            name: Schritte heute
+  - title: Schlaf & Erholung
+    path: schlaf
+    icon: mdi:power-sleep
+    cards:
+      - type: entities
+        entities:
+          - sensor.garmin_sleep_hours
+          - sensor.garmin_sleep_score
+          - sensor.garmin_overnight_hrv
+          - sensor.garmin_resting_heart_rate
+      - type: statistics-graph
+        title: Schlafdauer
+        period: day
+        days_to_show: 7
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:sleep_hours
+            name: Schlafdauer
+      - type: statistics-graph
+        title: Schlafscore
+        period: day
+        days_to_show: 7
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:sleep_score
+            name: Schlafscore
+      - type: statistics-graph
+        title: Nächtliche HRV
+        period: day
+        days_to_show: 7
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:overnight_hrv
+            name: Nächtliche HRV
+      - type: statistics-graph
+        title: Schlafdauer
+        period: day
+        days_to_show: 30
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:sleep_hours
+            name: Schlafdauer
+      - type: statistics-graph
+        title: Schlafscore
+        period: day
+        days_to_show: 30
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:sleep_score
+            name: Schlafscore
+      - type: statistics-graph
+        title: Nächtliche HRV
+        period: day
+        days_to_show: 30
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:overnight_hrv
+            name: Nächtliche HRV
+      - type: statistics-graph
+        title: Schlafdauer
+        period: day
+        days_to_show: 365
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:sleep_hours
+            name: Schlafdauer
+      - type: statistics-graph
+        title: Schlafscore
+        period: day
+        days_to_show: 365
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:sleep_score
+            name: Schlafscore
+      - type: statistics-graph
+        title: Nächtliche HRV
+        period: day
+        days_to_show: 365
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:overnight_hrv
+            name: Nächtliche HRV
+  - title: Herz & Stress
+    path: herz
+    icon: mdi:heart-pulse
+    cards:
+      - type: entities
+        entities:
+          - sensor.garmin_resting_heart_rate
+          - sensor.garmin_average_stress
+          - sensor.garmin_body_battery_high
+          - sensor.garmin_body_battery_low
+      - type: statistics-graph
+        title: Ruhepuls
+        period: day
+        days_to_show: 365
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:resting_heart_rate
+            name: Ruhepuls
+      - type: statistics-graph
+        title: Stress
+        period: day
+        days_to_show: 30
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:average_stress
+            name: Durchschnittlicher Stress
+      - type: statistics-graph
+        title: Body Battery
+        period: day
+        days_to_show: 30
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:body_battery_low
+            name: Body Battery Minimum
+          - entity: garmin_archive:body_battery_high
+            name: Body Battery Maximum
+  - title: Training
+    path: training
+    icon: mdi:run
+    cards:
+      - type: entities
+        entities:
+          - sensor.garmin_workouts_all
+          - sensor.garmin_workout_minutes_all
+          - sensor.garmin_workout_km_all
+      - type: statistics-graph
+        title: Trainingseinheiten
+        period: day
+        days_to_show: 7
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:workouts_running
+            name: Einheiten · Laufen
+          - entity: garmin_archive:workouts_cycling
+            name: Einheiten · Radfahren
+          - entity: garmin_archive:workouts_walking
+            name: Einheiten · Gehen und Wandern
+          - entity: garmin_archive:workouts_swimming
+            name: Einheiten · Schwimmen
+          - entity: garmin_archive:workouts_strength
+            name: Einheiten · Krafttraining
+          - entity: garmin_archive:workouts_other
+            name: Einheiten · Sonstige
+      - type: statistics-graph
+        title: Trainingsdistanz
+        period: day
+        days_to_show: 7
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:workout_km_running
+            name: Trainingsdistanz · Laufen
+          - entity: garmin_archive:workout_km_cycling
+            name: Trainingsdistanz · Radfahren
+          - entity: garmin_archive:workout_km_walking
+            name: Trainingsdistanz · Gehen und Wandern
+          - entity: garmin_archive:workout_km_swimming
+            name: Trainingsdistanz · Schwimmen
+          - entity: garmin_archive:workout_km_strength
+            name: Trainingsdistanz · Krafttraining
+          - entity: garmin_archive:workout_km_other
+            name: Trainingsdistanz · Sonstige
+      - type: statistics-graph
+        title: Trainingsdauer
+        period: day
+        days_to_show: 7
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:workout_minutes_running
+            name: Trainingsdauer · Laufen
+          - entity: garmin_archive:workout_minutes_cycling
+            name: Trainingsdauer · Radfahren
+          - entity: garmin_archive:workout_minutes_walking
+            name: Trainingsdauer · Gehen und Wandern
+          - entity: garmin_archive:workout_minutes_swimming
+            name: Trainingsdauer · Schwimmen
+          - entity: garmin_archive:workout_minutes_strength
+            name: Trainingsdauer · Krafttraining
+          - entity: garmin_archive:workout_minutes_other
+            name: Trainingsdauer · Sonstige
+      - type: statistics-graph
+        title: Trainingseinheiten
+        period: week
+        days_to_show: 90
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:workouts_running
+            name: Einheiten · Laufen
+          - entity: garmin_archive:workouts_cycling
+            name: Einheiten · Radfahren
+          - entity: garmin_archive:workouts_walking
+            name: Einheiten · Gehen und Wandern
+          - entity: garmin_archive:workouts_swimming
+            name: Einheiten · Schwimmen
+          - entity: garmin_archive:workouts_strength
+            name: Einheiten · Krafttraining
+          - entity: garmin_archive:workouts_other
+            name: Einheiten · Sonstige
+      - type: statistics-graph
+        title: Trainingsdistanz
+        period: week
+        days_to_show: 90
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:workout_km_running
+            name: Trainingsdistanz · Laufen
+          - entity: garmin_archive:workout_km_cycling
+            name: Trainingsdistanz · Radfahren
+          - entity: garmin_archive:workout_km_walking
+            name: Trainingsdistanz · Gehen und Wandern
+          - entity: garmin_archive:workout_km_swimming
+            name: Trainingsdistanz · Schwimmen
+          - entity: garmin_archive:workout_km_strength
+            name: Trainingsdistanz · Krafttraining
+          - entity: garmin_archive:workout_km_other
+            name: Trainingsdistanz · Sonstige
+      - type: statistics-graph
+        title: Trainingsdauer
+        period: week
+        days_to_show: 90
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:workout_minutes_running
+            name: Trainingsdauer · Laufen
+          - entity: garmin_archive:workout_minutes_cycling
+            name: Trainingsdauer · Radfahren
+          - entity: garmin_archive:workout_minutes_walking
+            name: Trainingsdauer · Gehen und Wandern
+          - entity: garmin_archive:workout_minutes_swimming
+            name: Trainingsdauer · Schwimmen
+          - entity: garmin_archive:workout_minutes_strength
+            name: Trainingsdauer · Krafttraining
+          - entity: garmin_archive:workout_minutes_other
+            name: Trainingsdauer · Sonstige
+      - type: statistics-graph
+        title: Trainingseinheiten
+        period: month
+        days_to_show: 365
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:workouts_running
+            name: Einheiten · Laufen
+          - entity: garmin_archive:workouts_cycling
+            name: Einheiten · Radfahren
+          - entity: garmin_archive:workouts_walking
+            name: Einheiten · Gehen und Wandern
+          - entity: garmin_archive:workouts_swimming
+            name: Einheiten · Schwimmen
+          - entity: garmin_archive:workouts_strength
+            name: Einheiten · Krafttraining
+          - entity: garmin_archive:workouts_other
+            name: Einheiten · Sonstige
+      - type: statistics-graph
+        title: Trainingsdistanz
+        period: month
+        days_to_show: 365
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:workout_km_running
+            name: Trainingsdistanz · Laufen
+          - entity: garmin_archive:workout_km_cycling
+            name: Trainingsdistanz · Radfahren
+          - entity: garmin_archive:workout_km_walking
+            name: Trainingsdistanz · Gehen und Wandern
+          - entity: garmin_archive:workout_km_swimming
+            name: Trainingsdistanz · Schwimmen
+          - entity: garmin_archive:workout_km_strength
+            name: Trainingsdistanz · Krafttraining
+          - entity: garmin_archive:workout_km_other
+            name: Trainingsdistanz · Sonstige
+      - type: statistics-graph
+        title: Trainingsdauer
+        period: month
+        days_to_show: 365
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:workout_minutes_running
+            name: Trainingsdauer · Laufen
+          - entity: garmin_archive:workout_minutes_cycling
+            name: Trainingsdauer · Radfahren
+          - entity: garmin_archive:workout_minutes_walking
+            name: Trainingsdauer · Gehen und Wandern
+          - entity: garmin_archive:workout_minutes_swimming
+            name: Trainingsdauer · Schwimmen
+          - entity: garmin_archive:workout_minutes_strength
+            name: Trainingsdauer · Krafttraining
+          - entity: garmin_archive:workout_minutes_other
+            name: Trainingsdauer · Sonstige
+  - title: Datenabdeckung
+    path: daten
+    icon: mdi:calendar-check
+    cards:
+      - type: entities
+        entities:
+          - sensor.garmin_last_sync
+          - sensor.garmin_import_status

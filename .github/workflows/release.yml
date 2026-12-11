@@ -1,0 +1,46 @@
+name: Test and publish Garmin Archiv
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t garmin-archive:pilot archive
+      - run: bash tests/verify.sh
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: docker save garmin-archive:pilot | gzip -1 > /tmp/garmin-image.tar.gz
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-arm64-image
+          path: /tmp/garmin-image.tar.gz
+          retention-days: 1
+  publish:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-arm64-image
+      - run: docker load -i garmin-image.tar.gz
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          test "$(docker image inspect -f '{{index .Config.Labels "io.hass.version"}}' garmin-archive:pilot)" = "$version"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/$GITHUB_REPOSITORY:$version"
+          docker tag garmin-archive:pilot "$image"
+          docker push "$image"

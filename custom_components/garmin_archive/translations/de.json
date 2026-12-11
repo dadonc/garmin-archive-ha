@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Garmin Archiv",
+        "data": {
+          "host": "Interner App-Hostname",
+          "token": "Schlüssel für Zusammenfassungen"
+        }
+      },
+      "confirm": {
+        "title": "Garmin Archiv",
+        "description": "Aktivitäts- und Gesundheitszusammenfassungen als HA-Sensoren einrichten?"
+      }
+    },
+    "error": {
+      "cannot_connect": "App-Hostname und Schlüssel prüfen."
+    },
+    "abort": {
+      "already_configured": "Das Archiv ist bereits eingerichtet."
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "domain": "garmin_archive",
+  "name": "Garmin Archiv",
+  "codeowners": ["@dadonc"],
+  "config_flow": true,
+  "dependencies": ["recorder"],
+  "documentation": "https://github.com/dadonc/garmin-archive-ha",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

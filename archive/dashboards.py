@@ -1,0 +1,248 @@
+"""Provision the German dashboards with local route rendering and a common sports calendar."""
+
+import json
+from pathlib import Path
+
+DS = {"type": "grafana-postgresql-datasource", "uid": "garmin_postgres"}
+PAGES = {
+    "overview": "Heute",
+    "sleep": "Schlaf & Erholung",
+    "heart": "Herz & Stress",
+    "training": "Training",
+    "detail": "Aktivitätsdetails",
+    "coverage": "Datenabdeckung",
+}
+
+
+def panel(title, query, kind="timeseries", unit="short"):
+    return {
+        "title": title,
+        "type": kind,
+        "datasource": DS,
+        "targets": [
+            {
+                "refId": "A",
+                "rawSql": query,
+                "rawQuery": True,
+                "editorMode": "code",
+                "format": "time_series" if kind == "timeseries" else "table",
+                "datasource": DS,
+            }
+        ],
+        "fieldConfig": {"defaults": {"unit": unit}, "overrides": []},
+    }
+
+
+def chart(title, keys, unit="short"):
+    columns = ", ".join(
+        f"""(metrics->>'{key}')::float8 AS "{label}" """ for key, label in keys.items()
+    )
+    query = f"""SELECT days.d AS time, {columns} FROM generate_series(date_trunc('day',$__timeFrom()::timestamptz),
+        date_trunc('day',$__timeTo()::timestamptz),'1 day') days(d) LEFT JOIN ha_daily ON day=days.d::date ORDER BY 1"""
+    return panel(title, query, unit=unit)
+
+
+def generate(folder, prefix):
+    folder.mkdir(parents=True, exist_ok=True)
+    daily = {
+        "overview": [
+            chart(
+                "Schritte und Ziel", {"steps_today": "Schritte", "step_goal": "Ziel"}
+            ),
+            chart("Distanz", {"distance_today": "Kilometer"}, "km"),
+            chart("Aktive Minuten", {"active_minutes": "Aktiv"}, "m"),
+            chart("Letzte Nacht", {"sleep_hours": "Schlaf"}, "h"),
+            chart("Body Battery", {"body_battery": "Body Battery"}),
+            panel(
+                "Letztes Training",
+                "SELECT day AS Datum,sport AS Sport,round((meters/1000)::numeric,2) AS km FROM workout ORDER BY started DESC LIMIT 1",
+                "table",
+            ),
+            panel(
+                "Synchronisierung",
+                "SELECT key AS Merkmal,value AS Stand FROM archive_status WHERE key IN ('last_sync','import_status')",
+                "table",
+            ),
+        ],
+        "sleep": [
+            chart("Schlafdauer", {"sleep_hours": "Stunden"}, "h"),
+            chart("Schlafscore", {"sleep_score": "Score"}),
+            chart("Nächtliche HRV", {"overnight_hrv": "HRV"}, "ms"),
+            chart(
+                "Nachtruhe und Erholung",
+                {"body_battery_charged": "Body Battery geladen"},
+            ),
+            chart("Ruhepuls", {"resting_heart_rate": "Ruhepuls"}, "bpm"),
+        ],
+        "heart": [
+            chart("Ruhepuls", {"resting_heart_rate": "Ruhepuls"}, "bpm"),
+            chart("Stress", {"average_stress": "Tagesmittel"}),
+            chart(
+                "Body Battery",
+                {"body_battery_high": "Hoch", "body_battery_low": "Tief"},
+            ),
+        ],
+    }
+    for page, key, title, unit in (
+        ("sleep", "sleep_stage", "Schlafstadien", "short"),
+        ("heart", "heart_rate", "Herzfrequenz", "bpm"),
+        ("heart", "stress", "Stressverlauf", "short"),
+        ("heart", "body_battery", "Body Battery im Verlauf", "short"),
+    ):
+        daily[page].append(
+            panel(
+                title,
+                f"SELECT stamp AS time,value FROM sample WHERE metric='{key}' AND $__timeFilter(stamp) ORDER BY 1",
+                unit=unit,
+            )
+        )
+    daily["training"] = []
+    for period, label in (("week", "Woche"), ("month", "Monat"), ("year", "Jahr")):
+        daily["training"].append(
+            panel(
+                f"Training je Sport und {label}",
+                f"""SELECT date_trunc('{period}',day::timestamp) AS Zeitraum,sport_group AS Sport,
+            count(*) AS Einheiten,round((sum(meters)/1000)::numeric,2) AS km,round((sum(seconds)/60)::numeric,1) AS Minuten
+            FROM workout WHERE $__timeFilter(day::timestamp) GROUP BY 1,2 ORDER BY 1 DESC,2""",
+                "table",
+            )
+        )
+    activity = panel(
+        "Aktivitäten",
+        "SELECT id,started AS Start,sport AS Sport,meters/1000 AS km,seconds/60 AS Minuten FROM workout WHERE $__timeFilter(started) ORDER BY started DESC",
+        "table",
+    )
+    activity["fieldConfig"]["overrides"] = [
+        {
+            "matcher": {"id": "byName", "options": "id"},
+            "properties": [
+                {
+                    "id": "links",
+                    "value": [
+                        {
+                            "title": "Aktivität öffnen",
+                            "url": prefix
+                            + "/d/garmin-detail/detail?var-activity=${__value.raw}",
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+    daily["training"].append(activity)
+    selected = "workout_id=CAST(${activity:sqlstring} AS bigint)"
+    daily["detail"] = [
+        panel(
+            "Runden",
+            f"""SELECT seq+1 AS Runde,stamp AS Start,(fields->>'distance')::float8 AS Meter,
+        (fields->>'seconds')::float8 AS Sekunden,(fields->>'hr')::float8 AS Puls FROM workout_point WHERE {selected} AND kind='lap' ORDER BY seq""",
+            "table",
+        )
+    ]
+    for field, title, unit in (
+        ("hr", "Puls", "bpm"),
+        ("altitude", "Höhe", "lengthm"),
+        ("cadence", "Kadenz", "rpm"),
+        ("power", "Leistung", "watt"),
+        ("speed", "Geschwindigkeit", "velocityms"),
+        ("pace", "Tempo (min/km)", "m"),
+    ):
+        expr = (
+            "1000/nullif((fields->>'speed')::float8,0)/60"
+            if field == "pace"
+            else f"(fields->>'{field}')::float8"
+        )
+        daily["detail"].append(
+            panel(
+                title,
+                f"SELECT stamp AS time,{expr} AS Wert FROM workout_point WHERE {selected} AND kind='record' ORDER BY 1",
+                unit=unit,
+            )
+        )
+    route = panel(
+        "GPS-Strecke",
+        f"""SELECT stamp AS time,(fields->>'latitude')::float8 AS latitude,
+        (fields->>'longitude')::float8 AS longitude FROM workout_point WHERE {selected} AND kind='record'
+        AND fields ?& ARRAY['latitude','longitude'] ORDER BY stamp""",
+        "geomap",
+    )
+    route["options"] = {
+        "basemap": {
+            "type": "xyz",
+            "name": "Lokal",
+            "config": {"url": prefix + "/tiles/blank.svg"},
+        },
+        "view": {"id": "fit", "allLayers": True, "zoom": 12},
+        "layers": [
+            {
+                "type": "route",
+                "name": "Strecke",
+                "location": {
+                    "mode": "coords",
+                    "latitude": "latitude",
+                    "longitude": "longitude",
+                },
+                "config": {"style": {"lineWidth": 3}},
+            }
+        ],
+    }
+    daily["detail"].insert(0, route)
+    daily["coverage"] = [
+        panel(
+            "Tageswerte je Messwert",
+            "SELECT key AS Messwert,min(day) AS Beginn,max(day) AS Ende,count(*) AS Tage, max(day)-min(day)+1-count(*) AS Fehlende_Tage FROM ha_daily CROSS JOIN LATERAL jsonb_object_keys(metrics) key GROUP BY key ORDER BY 1",
+            "table",
+        ),
+        panel(
+            "Detailmessungen",
+            "SELECT metric AS Messwert,min(stamp) AS Beginn,max(stamp) AS Ende,count(*) AS Messpunkte FROM sample GROUP BY metric ORDER BY 1",
+            "table",
+        ),
+        panel(
+            "Importstand",
+            "SELECT key AS Merkmal,value AS Stand FROM archive_status WHERE key IN ('import_status','last_sync','export_inventory','export_result','skipped') ORDER BY 1",
+            "table",
+        ),
+    ]
+    for page, panels in daily.items():
+        variables = []
+        if page == "detail":
+            select = "SELECT sport||' · '||started::text AS __text,id::text AS __value FROM workout ORDER BY started DESC"
+            variables = [
+                {
+                    "name": "activity",
+                    "label": "Aktivität",
+                    "type": "query",
+                    "datasource": DS,
+                    "query": select,
+                    "definition": select,
+                    "refresh": 1,
+                }
+            ]
+        for i, p in enumerate(panels):
+            p.update(
+                id=i + 1,
+                gridPos={"x": (i % 2) * 12, "y": (i // 2) * 8, "w": 12, "h": 8},
+            )
+        dashboard = {
+            "uid": "garmin-" + page,
+            "title": PAGES[page],
+            "schemaVersion": 39,
+            "timezone": "browser",
+            "editable": False,
+            "time": {"from": "now-30d", "to": "now"},
+            "templating": {"list": variables},
+            "panels": panels,
+            "links": [
+                {
+                    "type": "link",
+                    "title": name,
+                    "url": prefix + "/d/garmin-" + key + "/" + key,
+                    "keepTime": True,
+                }
+                for key, name in PAGES.items()
+                if key != page
+            ]
+            + [{"type": "link", "title": "Einrichtung", "url": prefix + "/setup"}],
+        }
+        (folder / f"{page}.json").write_text(json.dumps(dashboard, ensure_ascii=False))

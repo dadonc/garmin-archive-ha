@@ -1,0 +1,118 @@
+"""Generate an artificial Garmin account export, including a real FIT workout, for smoke tests."""
+
+import io
+import json
+import struct
+import sys
+import zipfile
+from datetime import UTC, datetime, timedelta
+
+
+def compute_crc(payload):
+    crc = 0
+    for byte in payload:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xA001 if crc & 1 else 0)
+    return crc
+
+
+def message(local, global_number, fields, rows):
+    definitions = bytes([0x40 | local, 0, 0]) + struct.pack(
+        "<HB", global_number, len(fields)
+    )
+    definitions += b"".join(
+        bytes((key, struct.calcsize("<" + fmt), base)) for key, fmt, base in fields
+    )
+    layout = "<" + "".join(fmt for _, fmt, _ in fields)
+    return definitions + b"".join(
+        bytes([local]) + struct.pack(layout, *row) for row in rows
+    )
+
+
+def fixture_fit(at):
+    epoch = int((at - datetime(1989, 12, 31, tzinfo=UTC)).total_seconds())
+    data = message(
+        0,
+        18,
+        [(2, "I", 0x86), (5, "B", 0), (8, "I", 0x86), (9, "I", 0x86)],
+        [(epoch, 1, 600000, 150000)],
+    )
+    data += message(
+        1,
+        20,
+        [(253, "I", 0x86), (0, "i", 0x85), (1, "i", 0x85), (3, "B", 2), (6, "H", 0x84)],
+        [(epoch + i, 100000000 + i, 200000000 + i, 110 + i, 2500) for i in range(3)],
+    )
+    data += message(
+        2,
+        19,
+        [(2, "I", 0x86), (8, "I", 0x86), (9, "I", 0x86)],
+        [(epoch, 600000, 150000)],
+    )
+    header = struct.pack("<BBHI4s", 12, 0x10, 2100, len(data), b".FIT")
+    return header + data + struct.pack("<H", compute_crc(header + data))
+
+
+def generate(path):
+    today = datetime.now(UTC).replace(hour=8, minute=0, second=0, microsecond=0)
+    dates = [today - timedelta(days=n) for n in (400, 2, 1, 0)]
+    with zipfile.ZipFile(path, "w") as archive:
+
+        def add(key, data):
+            archive.writestr(key, json.dumps(data))
+
+        add(
+            "DI-Connect-Aggregator/UDSFile.json",
+            [
+                {
+                    "calendarDate": str(t.date()),
+                    "totalSteps": 4100 + i,
+                    "dailyStepGoal": 6000,
+                    "totalDistanceMeters": 3500,
+                    "activeSeconds": 1800,
+                    "averageStressLevel": 30,
+                    "restingHeartRate": 55,
+                    "bodyBatteryHighestValue": 82,
+                    "bodyBatteryLowestValue": 31,
+                }
+                for i, t in enumerate(dates)
+            ],
+        )
+        add(
+            "DI-Connect-Wellness/sleepData.json",
+            [
+                {
+                    "calendarDate": str(t.date()),
+                    "sleepTimeSeconds": 25200,
+                    "overallSleepScore": 80,
+                    "avgOvernightHrv": 45,
+                }
+                for t in dates
+            ],
+        )
+        add(
+            "DI-Connect-Fitness/summarizedActivities.json",
+            [
+                {
+                    "summarizedActivitiesExport": [
+                        {
+                            "activityId": 123,
+                            "activityType": "running",
+                            "startTimeGmt": int(today.timestamp() * 1000),
+                            "startTimeLocal": int(today.timestamp() * 1000),
+                            "distance": 150000,
+                            "duration": 600000,
+                        }
+                    ]
+                }
+            ],
+        )
+        nested = io.BytesIO()
+        with zipfile.ZipFile(nested, "w") as z:
+            z.writestr("run.fit", fixture_fit(today))
+        archive.writestr("DI-Connect-Uploaded-Files/files.zip", nested.getvalue())
+
+
+if __name__ == "__main__":
+    generate(sys.argv[1])

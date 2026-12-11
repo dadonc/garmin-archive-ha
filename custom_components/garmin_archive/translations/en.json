@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Garmin archive",
+        "data": {
+          "host": "Internal app hostname",
+          "token": "Summary API key"
+        }
+      },
+      "confirm": {
+        "title": "Garmin Archiv",
+        "description": "Add activity and health summaries as Home Assistant sensors?"
+      }
+    },
+    "error": {
+      "cannot_connect": "Check the app hostname and summary API key."
+    },
+    "abort": {
+      "already_configured": "The archive is already configured."
+    }
+  }
+}
