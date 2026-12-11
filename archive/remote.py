@@ -4,6 +4,7 @@ import re
 import time
 from datetime import date
 
+from cloud_fields import fitness_record, hydration_record
 from metrics import CLOUD_READERS, OCCASIONAL
 from observations import local_day, observation_time, observe
 
@@ -70,6 +71,11 @@ def collect_family(db, client, family, day, pause=time.sleep):
     for row in dated_rows(family, payload, day):
         if family == "training" and isinstance(row.get("trainingStatus"), dict):
             continue
+        if family == "hydration":
+            # The daily stats call has the adjusted goal only.
+            row = hydration_record(row)
+        if family == "fitness_age":
+            row = fitness_record(row)
         observe(db, family, row, day, observation_time(row, day), "cloud")
     db.execute(
         """INSERT INTO family_check(day,family,result) VALUES(%s,%s,%s) ON CONFLICT(day,family)

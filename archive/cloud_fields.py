@@ -32,6 +32,9 @@ ALIASES = {
         "sleepScoreInsight": "sleepScores.insight",
         "sleepNeed": "sleepNeedDTO.actual",
     },
+    "training": {
+        "trainingStatusFeedbackPhrase": "trainingStatus2FeedbackPhrase",
+    },
     "race": {
         "time5K": "raceTime5K",
         "time10K": "raceTime10K",
@@ -86,6 +89,14 @@ def sleep_record(payload):
         },
         **dto,
     }
+    spo2 = payload.get("wellnessSpO2SleepSummaryDTO") or {}
+    for api, key in (
+        ("averageSPO2", "averageSpO2Value"),
+        ("lowestSPO2", "lowestSpO2Value"),
+        ("averageSpO2HR", "averageSpO2HRSleep"),
+    ):
+        if spo2.get(api) is not None:
+            result[key] = spo2[api]
     for actual, canonical in (
         ("sleepNeed", "sleepNeedDTO"),
         ("sleepAlignment", "sleepAlignmentDto"),
@@ -99,3 +110,31 @@ def sleep_record(payload):
     ):
         result["napList"] = naps
     return result
+
+
+def hydration_record(data):
+    # Connect's goal includes the activity adjustment. The export stores both goals.
+    record = {
+        k: data[k]
+        for k in ("calendarDate", "valueInML", "activityIntakeInML", "sweatLossInML")
+        if k in data
+    }
+    for actual, canonical in (
+        ("baseGoalInML", "goalInML"),
+        ("goalInML", "adjustedGoalInML"),
+    ):
+        if data.get(actual) is not None:
+            record[canonical] = data[actual]
+    return record
+
+
+def fitness_record(row):
+    # Connect reports averages by week, while the export records totals. For
+    # these units, a rounded average does not identify a unique source total.
+    components = row.get("components") or {}
+    record = dict(row)
+    for name in ("bmi", "rhr"):
+        block = components.get(name) or {}
+        if block.get("value") is not None:
+            record.setdefault(name, block["value"])
+    return record

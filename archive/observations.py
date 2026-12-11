@@ -293,6 +293,10 @@ def observe(db, family, row, day, stamp, source, audit=None, *, api_fit=False):
             values[key] = v if divisor == 1 else v / divisor
     if source == "cloud" or api_fit:
         api_seen(db, values, day)
+    elif source == "api_samples":
+        check = _check.get()
+        if check and day == check[0]:
+            check[1].update(values)
     if not day and values:
         db.execute(
             """INSERT INTO summary_snapshot(metric,value) SELECT key,value FROM jsonb_each(%s)

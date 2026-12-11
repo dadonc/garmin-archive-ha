@@ -9,6 +9,7 @@ import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from battery_windows import publish_boundaries
 from cloud_fields import sleep_record
 from connect_sources import sync_sources
 from field_checks import EXTRA, plan_checks, run_checks, supplements
@@ -122,6 +123,7 @@ def fetch_day(client, day, *, pause=time.sleep):
             "cloud",
         )
         sample_rows(db, points, 1)
+        publish_boundaries(db, day, stats, dto)
         battery = [(t, v) for m, t, v in points if m == "body_battery"]
         if battery:
             daily(db, day, {"body_battery": max(battery)[1]}, "cloud")

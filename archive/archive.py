@@ -52,6 +52,15 @@ def initialize():
                 catalog_rows(),
             )
         repair_api_sources(db)
+        if db.execute(
+            "INSERT INTO archive_status VALUES('reference_reader_revision','2') ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE archive_status.value<>excluded.value RETURNING key"
+        ).fetchone():
+            db.execute("""INSERT INTO hydration_recheck SELECT DISTINCT day FROM summary_event
+                WHERE source='cloud' AND family='hydration' AND metrics ? 'hydration_goal' ON CONFLICT DO NOTHING""")
+            db.execute(
+                "UPDATE api_field_check SET result=NULL,requests=NULL,candidates=NULL"
+            )
+
         # Older imports already retain the source nights, including those without a REM field.
         for day, record in db.execute(
             """SELECT r.day,r.document FROM source_record r
@@ -130,7 +139,21 @@ def daily(db, day, values, source):
     )
 
 
+def same_wellness_total(db):
+    # Some sources expose both names. Only use the single-name cloud response
+    # when archived pairs agree across this account.
+    return db.execute("""SELECT count(*) >= 2 AND bool_and(a.value=b.value) FROM summary_value a
+       JOIN summary_value b ON b.day=a.day AND b.source=a.source AND b.metric='wellness_calories'
+       WHERE a.metric='wellness_calories_total' AND a.source='export'""").fetchone()[0]
+
+
 def wellness(db, data, source, audit=None):
+    if (
+        source == "cloud"
+        and data.get("wellnessKilocalories") is not None
+        and same_wellness_total(db)
+    ):
+        data = {"wellnessTotalKilocalories": data["wellnessKilocalories"], **data}
     if not data.get("includesWellnessData", True):
         return
     day = local_day(data, "daily")

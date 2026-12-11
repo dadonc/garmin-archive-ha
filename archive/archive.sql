@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS ecg_record(id text PRIMARY KEY, recorded timestamptz 
 CREATE TABLE IF NOT EXISTS ecg_original(digest text PRIMARY KEY, content bytea NOT NULL);
 CREATE OR REPLACE VIEW metric_days AS
  SELECT DISTINCT ON (day,metric) day,metric,value,source,measured FROM summary_value
- ORDER BY day,metric,(source='cloud') DESC,measured DESC,source;
+ ORDER BY day,metric,(source='cloud') DESC,(source='api_samples'),measured DESC,source;
 
 CREATE TABLE IF NOT EXISTS export_activity_day(day date PRIMARY KEY);
 CREATE OR REPLACE VIEW ha_daily AS
@@ -70,3 +70,9 @@ INSERT INTO api_seen SELECT 'private:workout_fit' WHERE EXISTS (SELECT 1 FROM cl
 
 CREATE TABLE IF NOT EXISTS api_field_check(metric text, day date, family text NOT NULL,
     reference jsonb NOT NULL, result text, requests text, candidates text, PRIMARY KEY(metric,day));
+
+ALTER TABLE api_file ADD COLUMN IF NOT EXISTS summary_version integer NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS api_boundary_proof(metric text,day date,PRIMARY KEY(metric,day));
+
+CREATE TABLE IF NOT EXISTS hydration_recheck(day date PRIMARY KEY);

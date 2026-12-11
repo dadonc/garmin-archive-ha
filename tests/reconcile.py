@@ -361,3 +361,112 @@ with connect() as db:
 print(
     "Verified same-date API comparisons, dated aliases and independently missing fields."
 )
+
+# Date an untimestamped assessment by the staged night, independently of upload day.
+from fit_records import FitRecord
+from importer import wellness_summaries
+
+
+class NightFile:
+    def get_messages(self, kind):
+        values = {
+            "sleep_level": [
+                {"timestamp": datetime(2022, 1, 1, 22, tzinfo=UTC)},
+                {"timestamp": datetime(2022, 1, 2, 6, tzinfo=UTC)},
+            ],
+            "sleep_assessment": [
+                {"deep_sleep_score": 83, "awakenings_count_score": 99}
+            ],
+            "monitoring_hr_data": [
+                {
+                    "timestamp": datetime(2022, 1, 2, 8, tzinfo=UTC),
+                    "current_day_resting_heart_rate": 48,
+                }
+            ],
+        }
+        return [FitRecord(kind, v) for v in values.get(kind, [])]
+
+
+with connect() as db:
+    with date_evidence(date(2022, 1, 2)) as fit_values:
+        wellness_summaries(db, NightFile(), api_fit=True)
+    assert fit_values == {
+        "sleep_score_deep": 83,
+        "sleep_score_awakeningscount": 99,
+        "current_day_resting_hr": 48,
+    }
+    with date_evidence(date(2022, 1, 1)) as wrong_day:
+        wellness_summaries(db, NightFile(), api_fit=True)
+    assert not wrong_day
+
+from battery_windows import publish_boundaries
+from cloud_fields import fitness_record
+from importer import sample_rows
+from psycopg.types.json import Jsonb
+
+with connect() as db:
+    with date_evidence(day) as response:
+        consume(
+            db,
+            "daily",
+            "get_hydration_all_data",
+            {"calendarDate": str(day), "baseGoalInML": 1500, "goalInML": 1650},
+            day,
+        )
+        consume(
+            db,
+            "sleep",
+            "get_daily_sleep",
+            {
+                "dailySleepDTO": {"calendarDate": str(day), "averageSpO2Value": 94},
+                "wellnessSpO2SleepSummaryDTO": {"averageSPO2": 94.48},
+            },
+            day,
+        )
+    assert (
+        response["hydration_goal"] == 1500
+        and response["hydration_adjusted_goal"] == 1650
+    )
+    assert response["sleep_spo2"] == 94.48
+    assert "totalVigorousDays" not in fitness_record(
+        {"components": {"vigorousDaysAvg": {"numOfWeeksForIm": 6, "value": 2}}}
+    )
+    for n in range(1, 5):
+        d = date(2020, 3, n)
+        stamp = datetime(2020, 3, n, 4, tzinfo=UTC)
+        if n < 4:
+            db.execute(
+                "INSERT INTO source_record VALUES(%s,'daily',%s,%s)",
+                (
+                    "battery-fixture-" + str(n),
+                    d,
+                    Jsonb(
+                        {
+                            "bodyBattery": {
+                                "bodyBatteryStatList": [
+                                    {
+                                        "bodyBatteryStatType": "SLEEPSTART",
+                                        "statsValue": 72,
+                                        "statTimestamp": stamp.isoformat(),
+                                    }
+                                ]
+                            }
+                        }
+                    ),
+                ),
+            )
+        sample_rows(db, [("body_battery", stamp, 72 if n != 2 else 71)], 1)
+        with date_evidence(d) as seen:
+            publish_boundaries(
+                db,
+                d,
+                {"calendarDate": str(d)},
+                {"calendarDate": str(d), "sleepStartTimestampGMT": stamp.isoformat()},
+            )
+        assert seen.get("body_battery_sleep_start") == (None if n == 2 else 72)
+    assert db.execute(
+        "SELECT count(*) FROM api_boundary_proof WHERE metric='body_battery_sleep_start'"
+    ).fetchone() == (2,)
+print(
+    "Verified hydration base and adjusted goals, precise sleep readings, and timestamp-matched battery boundaries."
+)

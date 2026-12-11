@@ -1,3 +1,7 @@
+# 0.3.3
+
+Read sleep assessments and dated resting heart rate and VO₂ max from Connect wellness FIT files. Correct the two hydration goals, preserve nightly decimal readings and verify Body Battery boundary samples against source timestamps. Repeat dated comparisons after upgrading.
+
 # 0.3.2
 
 Compare eligible readings on dated export or FIT records with paced Garmin Connect reads, including sparse training observations. Datenabdeckung shows the result for each reference date. Read the daily and sleep service response formats and preserve the original source observations.

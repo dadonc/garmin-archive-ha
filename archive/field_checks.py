@@ -6,22 +6,25 @@ import re
 import time
 import zipfile
 from collections import defaultdict
+from datetime import timedelta
 
-from cloud_fields import sleep_record
-from connect_sources import http_status
+from battery_windows import publish_boundaries
+from cloud_fields import fitness_record, hydration_record, sleep_record
+from connect_sources import http_status, wellness_files
 from garminconnect import Garmin, GarminConnectConnectionError
-from importer import fit_data, members
+from importer import fit_data, members, sample_rows
 from observations import (
     date_evidence,
     local_day,
     observation_time,
     observe,
     record_fields,
+    timestamp,
 )
 from psycopg.types.json import Jsonb
 from remote import dated_rows
 
-from archive import connect, sleep
+from archive import connect, same_wellness_total, sleep
 
 # Each request accepts a specific calendar day or a closed range.
 REQUESTS = {
@@ -34,6 +37,11 @@ REQUESTS = {
         "get_body_battery",
         "get_intensity_minutes_data",
         "get_heart_rates",
+        "get_stress_data",
+        "previous_stress_data",
+        "get_sleep_data",
+        "daily_graph",
+        "download_health_snapshot",
     ),
     "sleep": (
         "get_daily_sleep",
@@ -41,6 +49,8 @@ REQUESTS = {
         "get_naps",
         "get_sleep_daily",
         "get_spo2_acclimation_data",
+        "download_health_snapshot",
+        "following_wellness_files",
     ),
     "fitness_age": (
         "get_fitness_age_details",
@@ -52,7 +62,12 @@ REQUESTS = {
     "acclimation": ("get_heat_altitude_acclimation", "get_training_status"),
     "cycling": ("get_cycling_ability", "get_cycling_ability_range"),
     "training": ("get_daily_training_status", "get_training_status"),
-    "vo2_running": ("get_max_metrics", "get_max_metrics_latest"),
+    "vo2_running": (
+        "get_max_metrics",
+        "get_max_metrics_latest",
+        "download_health_snapshot",
+        "following_wellness_files",
+    ),
     "session_running": ("download_activity",),
 }
 RANGE = {
@@ -68,7 +83,7 @@ CROSS = {"get_hydration_all_data": "hydration", "get_respiration_data": "respira
 # Additional responses used by the normal correction window as well as by the checks.
 EXTRA = {
     "daily": ("get_daily_summaries", "get_daily_stress_stats"),
-    "sleep": ("get_daily_sleep", "get_naps"),
+    "sleep": ("get_daily_sleep", "get_naps", "get_sleep_daily"),
     "fitness_age": ("get_fitnessage_data", "get_fitness_age_daily"),
     "cycling": ("get_cycling_ability_range",),
     "hill": ("get_hill_score_range",),
@@ -85,10 +100,10 @@ def plan_checks():
         ).fetchone():
             return
         rows = db.execute(
-            """SELECT v.metric,c.family,v.day,v.value FROM summary_value v
+            """SELECT DISTINCT ON (v.day,v.metric) v.metric,c.family,v.day,v.value FROM summary_value v
                JOIN metric_catalog c USING(metric) LEFT JOIN api_seen a USING(metric)
                WHERE a.metric IS NULL AND starts_with(c.updating,'API eingerichtet') AND c.family=ANY(%s)
-               AND v.source IN ('export','fit') ORDER BY v.day""",
+               AND v.source IN ('export','fit') ORDER BY v.day,v.metric,(v.source='export') DESC,v.measured DESC""",
             (list(REQUESTS),),
         )
         groups = defaultdict(lambda: defaultdict(dict))
@@ -163,6 +178,19 @@ def same(a, b):
 
 
 def consume(db, family, method, data, day):
+    if method == "get_hydration_all_data" and isinstance(data, dict):
+        data = hydration_record(data)
+    if method == "get_sleep_daily":
+        for row in dated_rows("sleep", data, day):
+            vals = row.get("values") or {}
+            end = vals.get("gmtSleepEndTimeInMillis")
+            if end:
+                record = {
+                    "averageRespiration": vals.get("respiration"),
+                    "spo2SleepSummary": {"averageSPO2": vals.get("spO2")},
+                }
+                observe(db, "sleep", record, day, timestamp(end), "cloud")
+        return
     if method in ("get_daily_sleep", "get_sleep_data"):
         record = sleep_record(data) if isinstance(data, dict) else {}
         if record and local_day(record, "sleep") == day:
@@ -191,10 +219,20 @@ def consume(db, family, method, data, day):
     for row in dated_rows(target, data, day):
         if method == "get_max_metrics_latest" and not row.get("calendarDate"):
             continue
+        if family == "fitness_age":
+            row = fitness_record(row)
+        if (
+            method == "get_stats"
+            and row.get("wellnessKilocalories") is not None
+            and same_wellness_total(db)
+        ):
+            row = {"wellnessTotalKilocalories": row["wellnessKilocalories"], **row}
         observe(db, target, row, day, observation_time(row, day), "cloud")
 
 
 def requests(db, client, family, day, methods, pause, inspect=None):
+    stats = {}
+    night = {}
     results = []
     for name in methods:
         stamp = str(day)
@@ -204,6 +242,15 @@ def requests(db, client, family, day, methods, pause, inspect=None):
             args = (stamp, stamp, "daily")
         pause(1)
         try:
+            if name in ("download_health_snapshot", "following_wellness_files"):
+                count = wellness_files(
+                    db,
+                    lambda name, *args: getattr(client, name)(*args),
+                    day + timedelta(days=name == "following_wellness_files"),
+                    compare=True,
+                )
+                results.append(name + (" OK" if count else " leer"))
+                continue
             if name == "download_activity":
                 for (uid,) in db.execute(
                     "SELECT garmin_id FROM workout WHERE day=%s AND sport_group='running' AND garmin_id IS NOT NULL",
@@ -223,10 +270,57 @@ def requests(db, client, family, day, methods, pause, inspect=None):
                             )
                 results.append(name + " OK")
                 continue
-            data = getattr(client, method)(*args)
+            if name == "daily_graph":
+                data = client.query_garmin_graphql(
+                    {
+                        "query": 'query{userDailySummaryV2Scalar(startDate:"'
+                        + stamp
+                        + '",endDate:"'
+                        + stamp
+                        + '") epochChartScalar(date:"'
+                        + stamp
+                        + '",include:["stress"])}'
+                    }
+                )
+                if data.get("errors"):
+                    results.append(name + " GraphQL-Fehler")
+                    continue
+            elif name == "previous_stress_data":
+                data = client.get_stress_data(str(day - timedelta(days=1)))
+            else:
+                data = getattr(client, method)(*args)
+            if name in ("get_stress_data", "previous_stress_data"):
+                points = [
+                    ("body_battery", timestamp(r[0]), r[2])
+                    for r in (data or {}).get("bodyBatteryValuesArray") or []
+                    if isinstance(r, list)
+                    and len(r) > 2
+                    and r[0]
+                    and isinstance(r[2], (float, int))
+                    and 0 <= r[2] <= 100
+                ]
+                sample_rows(db, points, 1)
+                results.append(name + (" OK" if points else " leer"))
+                continue
+            if family == "daily":
+                if name == "get_stats":
+                    stats = data or {}
+                elif name == "get_sleep_data":
+                    night = sleep_record(data or {})
+                    results.append(name + (" OK" if night else " leer"))
+                    continue
             if inspect:
                 inspect(name, data)
-            consume(db, family, name, data, day)
+            if name == "daily_graph":
+                # Epoch records describe intervals, not a calendar-day summary.
+                data = (data.get("data") or {}).get("userDailySummaryV2Scalar")
+            if name not in (
+                "get_body_battery",
+                "get_intensity_minutes_data",
+                "get_heart_rates",
+                "get_spo2_acclimation_data",
+            ):
+                consume(db, family, name, data, day)
             results.append(name + (" OK" if data else " leer"))
         except (ValueError, TypeError, KeyError, zipfile.BadZipFile) as err:
             results.append(f"{name} Format {type(err).__name__}")
@@ -235,6 +329,8 @@ def requests(db, client, family, day, methods, pause, inspect=None):
             if status not in (400, 403, 404, 410):
                 raise
             results.append(f"{name} HTTP {status}")
+    if stats:
+        publish_boundaries(db, day, stats, night)
     return results
 
 
@@ -242,7 +338,46 @@ def supplements(db, client, family, day, pause):
     requests(db, client, family, day, EXTRA[family], pause)
 
 
+def recheck_hydration(client, pause):
+    with connect() as db:
+        days = db.execute(
+            "SELECT day FROM hydration_recheck ORDER BY day DESC LIMIT 8"
+        ).fetchall()
+    for (day,) in days:
+        pause(1)
+        try:
+            data = client.get_hydration_all_data(str(day))
+        except GarminConnectConnectionError as err:
+            if http_status(err) not in (404, 410):
+                raise
+            data = {}
+        if data and local_day(data, "hydration") != day:
+            continue
+        with connect() as db:
+            # Previous single-goal hydration responses were stored under the base goal.
+            # Keep separately sourced export/daily records while rebuilding this projection.
+            db.execute(
+                """UPDATE summary_event SET metrics=metrics-'hydration_goal'
+                WHERE day=%s AND source='cloud' AND family='hydration' AND metrics?'hydration_goal'""",
+                (day,),
+            )
+            db.execute(
+                "DELETE FROM summary_value WHERE day=%s AND source='cloud' AND metric='hydration_goal'",
+                (day,),
+            )
+            db.execute(
+                """INSERT INTO summary_value(day,metric,source,measured,value)
+                SELECT day,'hydration_goal',source,measured,metrics->'hydration_goal'
+                FROM summary_event WHERE day=%s AND source='cloud' AND metrics?'hydration_goal'
+                ORDER BY measured DESC LIMIT 1""",
+                (day,),
+            )
+            consume(db, "daily", "get_hydration_all_data", data or {}, day)
+            db.execute("DELETE FROM hydration_recheck WHERE day=%s", (day,))
+
+
 def run_checks(client, pause=time.sleep):
+    recheck_hydration(client, pause)
     with connect() as db:
         jobs = db.execute(
             "SELECT DISTINCT family,day FROM api_field_check WHERE result IS NULL ORDER BY day DESC,family LIMIT 8"
@@ -278,7 +413,12 @@ def run_checks(client, pause=time.sleep):
                     )
                 else:
                     outcome = (
-                        "Kein Feldwert"
+                        "Abruf teilweise fehlgeschlagen"
+                        if any(
+                            " Format " in r or "GraphQL-Fehler" in r or "HTTP 403" in r
+                            for r in results
+                        )
+                        else "Kein Feldwert"
                         if any(r.endswith((" OK", " leer")) for r in results)
                         else "Abruf fehlgeschlagen"
                     )

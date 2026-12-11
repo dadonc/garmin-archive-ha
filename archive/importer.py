@@ -172,6 +172,80 @@ def sample_rows(db, rows, priority):
         )
 
 
+SLEEP_COMPONENTS = {
+    "combined_awake_score": "combinedAwakeScore",
+    "awake_time_score": "awakeTimeScore",
+    "awakenings_count_score": "awakeningsCountScore",
+    "deep_sleep_score": "deepScore",
+    "sleep_duration_score": "durationScore",
+    "light_sleep_score": "lightScore",
+    "sleep_quality_score": "qualityScore",
+    "sleep_recovery_score": "recoveryScore",
+    "rem_sleep_score": "remScore",
+    "sleep_restlessness_score": "restfulnessScore",
+    "interruptions_score": "interruptionsScore",
+}
+
+
+def wellness_summaries(db, fit, selected=None, *, api_fit=False):
+    source = "cloud" if api_fit else "fit"
+    assessments = list(fit.get_messages("sleep_assessment"))
+    stages = [
+        r.get_value("timestamp")
+        for r in fit.get_messages("sleep_level")
+        if isinstance(r.get_value("timestamp"), datetime)
+    ]
+    if len(assessments) == 1 and stages:
+        # The assessment itself has no timestamp. A single night's staged recording
+        # supplies its end; a midnight boundary or the upload date does not.
+        stamp = instant(max(stages))
+        day = stamp.astimezone(ZONE).date()
+        if selected is None or day in selected:
+            scores = {
+                key: assessments[0].get_value(field)
+                for field, key in SLEEP_COMPONENTS.items()
+            }
+            observe(db, "sleep", {"sleepScores": scores}, day, stamp, source)
+    for record in fit.get_messages("max_met_data"):
+        stamp = record.get_value("update_time")
+        if isinstance(stamp, datetime) and record.get_value("sport") in (
+            "running",
+            "cycling",
+        ):
+            stamp = instant(stamp)
+            day = stamp.astimezone(ZONE).date()
+            if selected is None or day in selected:
+                observe(
+                    db,
+                    "vo2",
+                    {
+                        "sport": record.get_value("sport"),
+                        "vo2MaxValue": record.get_value("vo2_max"),
+                    },
+                    day,
+                    stamp,
+                    source,
+                )
+    for record in fit.get_messages("monitoring_hr_data"):
+        stamp = record.get_value("timestamp")
+        if isinstance(stamp, datetime):
+            stamp = instant(stamp)
+            day = stamp.astimezone(ZONE).date()
+            if selected is None or day in selected:
+                observe(
+                    db,
+                    "daily",
+                    {
+                        "currentDayRestingHeartRate": record.get_value(
+                            "current_day_resting_heart_rate"
+                        )
+                    },
+                    day,
+                    stamp,
+                    source,
+                )
+
+
 def fit_data(
     db,
     file,
@@ -289,6 +363,7 @@ def fit_data(
                     (activity_id,),
                 )
         return True
+    wellness_summaries(db, fit, selected, api_fit=api_fit)
     anchor = None
     matched = selected is None
     rows = []

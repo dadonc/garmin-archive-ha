@@ -105,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
                 observed = {}
                 for key, day, value in db.execute(
                     """SELECT DISTINCT ON(metric) metric,day,value FROM summary_value
-                    WHERE day<=%s ORDER BY metric,day DESC,(source='cloud') DESC,measured DESC""",
+                    WHERE day<=%s ORDER BY metric,day DESC,(source='cloud') DESC,(source='api_samples'),measured DESC""",
                     (today,),
                 ):
                     if key in METRICS:

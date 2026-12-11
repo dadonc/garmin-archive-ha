@@ -321,7 +321,9 @@ def generate(folder, prefix):
                 """WITH vals AS (SELECT day,key FROM ha_daily CROSS JOIN LATERAL jsonb_object_keys(metrics) key)
             SELECT c.label AS Messwert,'sensor.garmin_'||c.metric AS Entität,c.family AS Familie,
             CASE WHEN proof.metric IS NOT NULL THEN 'Automatisch · API bestätigt'
+                 WHEN EXISTS(SELECT 1 FROM api_boundary_proof p WHERE p.metric=c.metric GROUP BY p.metric HAVING count(*)>=2) THEN 'Automatisch · aus API-Messpunkten'
                  WHEN c.metric LIKE 'workout%' THEN 'Automatisch · aus Aktivitäten berechnet'
+                 WHEN EXISTS (SELECT 1 FROM api_field_check t WHERE t.metric=c.metric AND (t.result LIKE 'Abruf%fehlgeschlagen' OR t.result IS NULL)) THEN 'API-Prüfung unvollständig'
                  WHEN EXISTS (SELECT 1 FROM api_field_check t WHERE t.metric=c.metric AND t.result='Kein Feldwert') THEN 'Export belegt · API an Referenztagen ohne Feldwert'
                  ELSE c.updating END AS Aktualisierung,
             min(v.day) AS Beginn,max(v.day) AS Ende,count(v.day) AS Tage,max(v.day)-min(v.day)+1-count(v.day) AS Tage_ohne_Wert
@@ -358,7 +360,7 @@ def generate(folder, prefix):
             ),
             panel(
                 "API-Vergleich mit dem Export",
-                """SELECT c.label AS Messwert,t.metric AS Schlüssel,t.day AS Referenztag,coalesce(t.result,'Ausstehend') AS Ergebnis,t.requests AS Abrufe,t.candidates AS Wertgleiche_Quellfelder
+                """SELECT c.label AS Messwert,t.metric AS Schlüssel,t.day AS Referenztag,coalesce(t.result,'Ausstehend') AS Ergebnis,t.requests AS Abrufe
                 FROM api_field_check t JOIN metric_catalog c USING(metric) ORDER BY 1,3""",
                 "table",
             ),

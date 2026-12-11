@@ -7,13 +7,14 @@ import time
 import zipfile
 from datetime import UTC, datetime, timedelta
 
-from fit_records import FitDecodeError
+from cloud_fields import hydration_record
+from fit_records import FitDecodeError, FitFile
 from garminconnect import (
     Garmin,
     GarminConnectAuthenticationError,
     GarminConnectConnectionError,
 )
-from importer import fit_data, members, sample_rows
+from importer import fit_data, members, sample_rows, wellness_summaries
 from observations import (
     api_seen,
     local_day,
@@ -68,23 +69,36 @@ def http_status(err):
     return None
 
 
-def wellness_files(db, read, day):
+def wellness_files(db, read, day, *, compare=False):
     blob = read("download_health_snapshot", str(day))
     if not blob:
         return
+    count = 0
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
         for _, stream in members(archive, fits=True):
             data = stream.read()
             digest = hashlib.sha256(data).hexdigest()
-            if db.execute(
-                "SELECT 1 FROM api_file WHERE digest=%s", (digest,)
-            ).fetchone():
+            saved = db.execute(
+                "SELECT summary_version FROM api_file WHERE digest=%s", (digest,)
+            ).fetchone()
+            if saved:
+                if compare or saved[0] < 2:
+                    wellness_summaries(db, FitFile(io.BytesIO(data)), api_fit=True)
+                    if saved[0] < 2:
+                        db.execute(
+                            "UPDATE api_file SET summary_version=2 WHERE digest=%s",
+                            (digest,),
+                        )
+                count += 1
                 continue
             if fit_data(db, io.BytesIO(data), api_fit=True, wellness_only=True):
                 db.execute(
-                    "INSERT INTO api_file VALUES(%s) ON CONFLICT DO NOTHING", (digest,)
+                    "INSERT INTO api_file(digest,summary_version) VALUES(%s,2) ON CONFLICT DO NOTHING",
+                    (digest,),
                 )
                 api_seen(db, ["private:wellness_fit"])
+                count += 1
+    return count
 
 
 def health(db, read, day):
@@ -203,7 +217,14 @@ def hydration_log(db, read, day):
     data = read("get_hydration_all_data", str(day))
     save_schema(db, "hydration_log", data)
     if isinstance(data, dict) and local_day(data, "hydration") == day:
-        observe(db, "hydration", data, day, observation_time(data, day), "cloud")
+        observe(
+            db,
+            "hydration",
+            hydration_record(data),
+            day,
+            observation_time(data, day),
+            "cloud",
+        )
     for row in objects(data):
         # A daily total or a container size is not an individual logged drink.
         if not row.get("persistedTimestampGMT") and not row.get("timestampLocal"):
