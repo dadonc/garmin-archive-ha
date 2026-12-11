@@ -470,3 +470,56 @@ with connect() as db:
 print(
     "Verified hydration base and adjusted goals, precise sleep readings, and timestamp-matched battery boundaries."
 )
+
+from datetime import timedelta
+
+from fitness_totals import minute_total, publish_total, qualifying_days
+
+start = date(2020, 4, 1)
+window = [
+    {
+        "calendarDate": str(start + timedelta(days=i)),
+        "intensityMinutes": {"vigorous": i},
+    }
+    for i in range(7)
+]
+end = start + timedelta(days=6)
+assert minute_total(window, end, 1) == 21
+assert minute_total(window[1:], end, 1) is None
+assert (
+    minute_total(
+        window + [{"calendarDate": str(start), "intensityMinutes": {"vigorous": 9}}],
+        end,
+        1,
+    )
+    is None
+)
+assert qualifying_days({"numOfWeeksForIm": 6, "value": 1.6}) == 10
+assert qualifying_days({"numOfWeeksForIm": 16, "value": 1.6}) is None
+assert qualifying_days({"numOfWeeksForIm": 6, "value": 2}) is None
+with connect() as db:
+    for offset, reference, candidate, expected in [
+        (0, 10, 10, 10),
+        (1, 13, 13, 13),
+        (2, None, 11, 11),
+        (3, 15, 12, None),
+        (4, None, 14, None),
+    ]:
+        d = end + timedelta(days=offset)
+        if reference is not None:
+            observe(
+                db,
+                "fitness_age",
+                {"totalVigorousDays": reference},
+                d,
+                datetime.combine(d, datetime.min.time(), UTC),
+                "export",
+            )
+        with date_evidence(d) as seen:
+            publish_total(
+                db, d, "fitness_age_vigorous_days", "totalVigorousDays", candidate
+            )
+        assert seen.get("fitness_age_vigorous_days") == expected
+print(
+    "Verified closed fitness-age windows, missing days, ambiguous precision and reference checks."
+)

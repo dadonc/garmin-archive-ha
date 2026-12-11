@@ -61,6 +61,13 @@ def initialize():
                 "UPDATE api_field_check SET result=NULL,requests=NULL,candidates=NULL"
             )
 
+        if db.execute(
+            "INSERT INTO archive_status VALUES('fitness_totals_revision','1') ON CONFLICT DO NOTHING RETURNING key"
+        ).fetchone():
+            db.execute(
+                "UPDATE api_field_check SET result=NULL,requests=NULL,candidates=NULL WHERE family IN ('fitness_age','training')"
+            )
+
         # Older imports already retain the source nights, including those without a REM field.
         for day, record in db.execute(
             """SELECT r.day,r.document FROM source_record r

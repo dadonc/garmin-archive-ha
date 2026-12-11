@@ -76,3 +76,4 @@ ALTER TABLE api_file ADD COLUMN IF NOT EXISTS summary_version integer NOT NULL D
 CREATE TABLE IF NOT EXISTS api_boundary_proof(metric text,day date,PRIMARY KEY(metric,day));
 
 CREATE TABLE IF NOT EXISTS hydration_recheck(day date PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS api_total_check(metric text,day date,matched boolean NOT NULL,PRIMARY KEY(metric,day));

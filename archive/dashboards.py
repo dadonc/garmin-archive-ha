@@ -322,7 +322,9 @@ def generate(folder, prefix):
             SELECT c.label AS Messwert,'sensor.garmin_'||c.metric AS Entität,c.family AS Familie,
             CASE WHEN proof.metric IS NOT NULL THEN 'Automatisch · API bestätigt'
                  WHEN EXISTS(SELECT 1 FROM api_boundary_proof p WHERE p.metric=c.metric GROUP BY p.metric HAVING count(*)>=2) THEN 'Automatisch · aus API-Messpunkten'
+                 WHEN EXISTS(SELECT 1 FROM api_total_check p WHERE p.metric=c.metric GROUP BY p.metric HAVING count(*)>=2 AND bool_and(p.matched)) THEN 'Automatisch · aus API-Trainingsdaten berechnet'
                  WHEN c.metric LIKE 'workout%' THEN 'Automatisch · aus Aktivitäten berechnet'
+                 WHEN EXISTS (SELECT 1 FROM api_field_check t WHERE t.metric=c.metric AND t.result='API-Code vorhanden · Zuordnung offen') THEN 'API-Code vorhanden · Zuordnung offen'
                  WHEN EXISTS (SELECT 1 FROM api_field_check t WHERE t.metric=c.metric AND (t.result LIKE 'Abruf%fehlgeschlagen' OR t.result IS NULL)) THEN 'API-Prüfung unvollständig'
                  WHEN EXISTS (SELECT 1 FROM api_field_check t WHERE t.metric=c.metric AND t.result='Kein Feldwert') THEN 'Export belegt · API an Referenztagen ohne Feldwert'
                  ELSE c.updating END AS Aktualisierung,

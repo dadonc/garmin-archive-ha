@@ -1,3 +1,7 @@
+# 0.3.4
+
+Compare fitness-age totals with complete, dated Connect intensity records and unambiguous weekly averages. Show separately when these totals can be calculated automatically.
+
 # 0.3.3
 
 Read sleep assessments and dated resting heart rate and VO₂ max from Connect wellness FIT files. Correct the two hydration goals, preserve nightly decimal readings and verify Body Battery boundary samples against source timestamps. Repeat dated comparisons after upgrading.

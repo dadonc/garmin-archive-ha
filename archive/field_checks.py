@@ -11,6 +11,7 @@ from datetime import timedelta
 from battery_windows import publish_boundaries
 from cloud_fields import fitness_record, hydration_record, sleep_record
 from connect_sources import http_status, wellness_files
+from fitness_totals import totals
 from garminconnect import Garmin, GarminConnectConnectionError
 from importer import fit_data, members, sample_rows
 from observations import (
@@ -56,6 +57,7 @@ REQUESTS = {
         "get_fitness_age_details",
         "get_fitnessage_data",
         "get_fitness_age_daily",
+        "fitness_age_totals",
     ),
     "hill": ("get_hill_score", "get_hill_score_range"),
     "race": ("get_race_predictions",),
@@ -84,7 +86,11 @@ CROSS = {"get_hydration_all_data": "hydration", "get_respiration_data": "respira
 EXTRA = {
     "daily": ("get_daily_summaries", "get_daily_stress_stats"),
     "sleep": ("get_daily_sleep", "get_naps", "get_sleep_daily"),
-    "fitness_age": ("get_fitnessage_data", "get_fitness_age_daily"),
+    "fitness_age": (
+        "get_fitnessage_data",
+        "get_fitness_age_daily",
+        "fitness_age_totals",
+    ),
     "cycling": ("get_cycling_ability_range",),
     "hill": ("get_hill_score_range",),
     "training": ("get_training_status",),
@@ -233,6 +239,7 @@ def consume(db, family, method, data, day):
 def requests(db, client, family, day, methods, pause, inspect=None):
     stats = {}
     night = {}
+    components = {}
     results = []
     for name in methods:
         stamp = str(day)
@@ -242,6 +249,12 @@ def requests(db, client, family, day, methods, pause, inspect=None):
             args = (stamp, stamp, "daily")
         pause(1)
         try:
+            if name == "fitness_age_totals":
+                complete = totals(db, client, day, components, pause)
+                results.append(
+                    name + (" OK" if complete else " unvollständiges Zeitfenster")
+                )
+                continue
             if name in ("download_health_snapshot", "following_wellness_files"):
                 count = wellness_files(
                     db,
@@ -289,6 +302,11 @@ def requests(db, client, family, day, methods, pause, inspect=None):
                 data = client.get_stress_data(str(day - timedelta(days=1)))
             else:
                 data = getattr(client, method)(*args)
+            if name in (
+                "get_fitness_age_details",
+                "get_fitnessage_data",
+            ) and isinstance(data, dict):
+                components.update(data.get("components") or {})
             if name in ("get_stress_data", "previous_stress_data"):
                 points = [
                     ("body_battery", timestamp(r[0]), r[2])
@@ -391,8 +409,21 @@ def run_checks(client, pause=time.sleep):
                 )
             )
             matches = defaultdict(set)
+            formats = {}
 
-            def inspect(name, data, refs=refs, matches=matches, db=db):
+            def inspect(
+                name, data, refs=refs, matches=matches, db=db, formats=formats, day=day
+            ):
+                if (
+                    "fitness_trend" in refs
+                    and name in ("get_daily_training_status", "get_training_status")
+                    and any(
+                        type(r.get("fitnessTrend")) is int
+                        and local_day(r, "training") == day
+                        for r in dated_rows("training", data, day)
+                    )
+                ):
+                    formats["fitness_trend"] = "API-Code vorhanden · Zuordnung offen"
                 paths = {}
                 for path, value in schema_paths(data):
                     paths[path] = (type(value).__name__, None)
@@ -411,6 +442,8 @@ def run_checks(client, pause=time.sleep):
                     outcome = (
                         "Identisch" if same(got[k], ref) else "API-Wert abweichend"
                     )
+                elif k in formats:
+                    outcome = formats[k]
                 else:
                     outcome = (
                         "Abruf teilweise fehlgeschlagen"
