@@ -9,7 +9,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 RUN uv export --frozen --no-dev --no-hashes --no-emit-project -o /tmp/pins.txt && uv venv && uv pip install --constraint /tmp/pins.txt garminconnect fitparse "psycopg[binary]"
 
 FROM python:3.13-slim-bookworm
-ARG APP_VERSION=0.1.0
+ARG APP_VERSION=0.1.1
 LABEL io.hass.type="app" io.hass.arch="aarch64" io.hass.version="${APP_VERSION}" org.opencontainers.image.source="https://github.com/dadonc/garmin-archive-ha"
 WORKDIR /opt/archive
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15 nginx-light ca-certificates && rm -rf /var/lib/apt/lists/* && useradd --system --create-home garmin && useradd --system --create-home grafana

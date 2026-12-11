@@ -1,3 +1,7 @@
+# 0.1.1
+
+Pass the import settings to the unprivileged collector at startup. HAOS can keep its options file private to root. Verify the internal summary endpoint before advertising it to Home Assistant. The existing PostgreSQL archive, checkpoints and integration entries are compatible.
+
 # 0.1.0
 
 Initial ARM64 pilot with native daily summaries, historical statistics, FIT import, a private Grafana dashboard and an optional external PostgreSQL archive.

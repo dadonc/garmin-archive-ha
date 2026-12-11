@@ -9,6 +9,8 @@ mkdir data source
 cat > data/options.json <<'JSON'
 {"owner_user_id":"00000000000000000000000000000001","timezone":"Europe/Berlin","export_mode":"pilot","cloud_start":""}
 JSON
+cp "$root/tests/supervisor.py" supervisor.py
+chmod 600 data/options.json
 python3 "$root/tests/pilot_fixture.py" source/garmin.zip
 cat > compose.yml <<'YAML'
 services:
@@ -16,13 +18,22 @@ services:
     image: garmin-archive:pilot
     volumes: [./data:/data, ./source:/config:ro]
     environment:
-      TEST_INGRESS_PATH: /api/hassio_ingress/synthetic-pilot
+      SUPERVISOR_TOKEN: synthetic
+    depends_on:
+      supervisor:
+        condition: service_healthy
     networks:
       pilot:
         ipv4_address: 172.30.32.3
   supervisor:
     image: python:3.12-slim-bookworm
-    command: [sleep, "3600"]
+    command: [python, /test-supervisor.py]
+    volumes: [./supervisor.py:/test-supervisor.py:ro]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',80),1).close()"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
     networks:
       pilot:
         ipv4_address: 172.30.32.2
@@ -52,6 +63,7 @@ for _ in {1..120}; do
 done
 "${compose[@]}" cp "$root/tests/smoke.py" supervisor:/tmp/smoke.py
 "${compose[@]}" exec -T supervisor python /tmp/smoke.py
+"${compose[@]}" logs supervisor | grep -q "Verified the advertised summary endpoint"
 minimum=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["homeassistant"])' "$root/hacs.json")
 for version in "$minimum" 2026.11.3 2026.12.2; do
   echo "Testing Home Assistant Core $version"

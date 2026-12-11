@@ -121,7 +121,12 @@ def main():
             "postgres",
         )
         for _ in range(120):
-            if subprocess.run(["pg_isready", "-q"], check=False).returncode == 0:
+            if (
+                subprocess.run(
+                    ["pg_isready", "-q", "-U", "postgres"], check=False
+                ).returncode
+                == 0
+            ):
                 break
             time.sleep(0.25)
         roles = ""
@@ -257,7 +262,12 @@ def main():
         ["/opt/grafana/bin/grafana", "server", "--homepath=/opt/grafana"], ge, "grafana"
     )
     process([sys.executable, "server.py"], read_env, "garmin")
-    process([sys.executable, "collector.py"], write_env, "garmin")
+    collector_env = dict(
+        write_env,
+        EXPORT_MODE=options["export_mode"],
+        CLOUD_START=options.get("cloud_start") or "",
+    )
+    process([sys.executable, "collector.py"], collector_env, "garmin")
     # Supervisor replaces the user identity header. Only its internal address may supply it.
     nginx = (
         (Path(__file__).with_name("ingress.conf"))
@@ -283,9 +293,31 @@ def main():
             },
         )
         try:
+            # Verify exactly the address and credential supplied to HA discovery before advertising them.
+            summary_host = discovery["config"]["host"]
+            if not re.fullmatch(r"[a-z0-9-]+", summary_host):
+                raise ValueError("Invalid internal app hostname")
+            probe = Request(
+                f"http://{summary_host}:8098/v1/current",
+                headers={"Authorization": "Bearer " + read_env["SUMMARY_KEY"]},
+            )
+            for attempt in range(15):
+                try:
+                    with urlopen(probe, timeout=3) as response:
+                        if "metrics" not in json.load(response):
+                            raise ValueError("Unexpected summary response")
+                    break
+                except OSError:
+                    if attempt == 14:
+                        raise
+                    time.sleep(1)
+            print(
+                f"Verified read-only summary connection to {summary_host}:8098.",
+                flush=True,
+            )
             with urlopen(request, timeout=10):
                 pass
-        except OSError:
+        except (OSError, ValueError):
             print(
                 "Automatic summary discovery unavailable; use the setup page.",
                 flush=True,

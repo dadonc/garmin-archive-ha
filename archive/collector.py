@@ -24,7 +24,6 @@ from archive import (
 )
 
 LOG = logging.getLogger(__name__)
-CONFIG = Path("/data/options.json")
 EXPORT = Path("/config/garmin.zip")
 
 
@@ -161,8 +160,15 @@ def backfill_days(end, first, pilot_days):
 
 
 def attempt_export(mode, failed_signature, retry_at):
-    if EXPORT.is_file():
+    try:
         stat = EXPORT.stat()
+    except FileNotFoundError:
+        return None, 0
+    except PermissionError:
+        with connect() as db:
+            mark(db, "export_result", "Kein Lesezugriff auf den Exportordner")
+        return None, 0
+    if EXPORT.is_file():
         signature = f"{stat.st_size}:{stat.st_mtime_ns}:{mode}"
         if signature == failed_signature and time.monotonic() < retry_at:
             return failed_signature, retry_at
@@ -197,8 +203,7 @@ def run():
     failed_signature, retry_at = None, 0
     while True:
         try:
-            options = json.loads(CONFIG.read_text())
-            mode = options["export_mode"]
+            mode = os.environ["EXPORT_MODE"]
             failed_signature, retry_at = attempt_export(
                 mode, failed_signature, retry_at
             )
@@ -236,7 +241,9 @@ def run():
                 )
             recent = [today - timedelta(days=d) for d in range(3)]
             oldest = json.loads(raw[0]).get("first") if raw else None
-            first = (options.get("cloud_start") or oldest) if mode == "full" else None
+            first = (
+                (os.environ.get("CLOUD_START") or oldest) if mode == "full" else None
+            )
             backfill = backfill_days(recent[-1], first or live_since, pilot_days)
             pending = [
                 day
