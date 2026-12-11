@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS day_source(day date, source text, metrics jsonb NOT NULL, PRIMARY KEY(day,source));
 CREATE TABLE IF NOT EXISTS workout(id bigserial PRIMARY KEY, garmin_id text UNIQUE, started timestamptz NOT NULL,
     day date NOT NULL, sport text NOT NULL, sport_group text NOT NULL, seconds float8, meters float8, priority smallint NOT NULL);
+CREATE TABLE IF NOT EXISTS cloud_original(workout_id bigint PRIMARY KEY REFERENCES workout);
 CREATE INDEX IF NOT EXISTS workout_started ON workout(started);
 CREATE TABLE IF NOT EXISTS workout_point(workout_id bigint REFERENCES workout, kind text, stamp timestamptz, seq int,
     fields jsonb NOT NULL, PRIMARY KEY(workout_id,kind,stamp,seq));
@@ -9,6 +10,7 @@ CREATE TABLE IF NOT EXISTS sample(metric text, stamp timestamptz, value float8 N
 CREATE TABLE IF NOT EXISTS checked_day(day date PRIMARY KEY, fetched timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS archive_status(key text PRIMARY KEY, value text NOT NULL);
 CREATE TABLE IF NOT EXISTS imported_file(digest text, member text, selection text, PRIMARY KEY(digest,member,selection));
+ALTER TABLE imported_file ADD COLUMN IF NOT EXISTS outcome text NOT NULL DEFAULT 'ok';
 CREATE OR REPLACE VIEW ha_daily AS
 WITH dates AS (SELECT day FROM day_source UNION SELECT day FROM workout UNION SELECT day FROM checked_day),
 sport_totals AS (

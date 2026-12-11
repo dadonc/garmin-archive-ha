@@ -6,7 +6,7 @@ WORKDIR /opt/garmin
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential
 RUN curl -fsSL --retry 3 "https://codeload.github.com/arpanghosh8453/garmin-grafana/tar.gz/${GARMIN_REV}" | tar xz --strip-components=1
 COPY --from=uv /uv /usr/local/bin/uv
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv export --frozen --no-dev --no-hashes --no-emit-project -o /tmp/pins.txt && uv venv && uv pip install --constraint /tmp/pins.txt garminconnect fitparse "psycopg[binary]"
 
 FROM python:3.13-slim-bookworm
 ARG APP_VERSION=0.1.0
@@ -14,9 +14,8 @@ LABEL io.hass.type="app" io.hass.arch="aarch64" io.hass.version="${APP_VERSION}"
 WORKDIR /opt/archive
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15 nginx-light ca-certificates && rm -rf /var/lib/apt/lists/* && useradd --system --create-home garmin && useradd --system --create-home grafana
 COPY --from=collector /opt/garmin/.venv /opt/garmin/.venv
-COPY --from=collector /opt/garmin/src /opt/garmin/src
 COPY --from=collector /opt/garmin/LICENSE /opt/garmin/LICENSE
 COPY --from=grafana /usr/share/grafana /opt/grafana
-ENV PATH=/opt/garmin/.venv/bin:/usr/lib/postgresql/15/bin:$PATH PYTHONPATH=/opt/garmin/src/garmin_grafana PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PATH=/opt/garmin/.venv/bin:/usr/lib/postgresql/15/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY . /opt/archive/
 ENTRYPOINT ["python", "boot.py"]

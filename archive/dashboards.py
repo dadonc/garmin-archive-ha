@@ -109,7 +109,7 @@ def generate(folder, prefix):
         )
     activity = panel(
         "Aktivitäten",
-        "SELECT id,started AS Start,sport AS Sport,meters/1000 AS km,seconds/60 AS Minuten FROM workout WHERE $__timeFilter(started) ORDER BY started DESC",
+        "SELECT id,started AS Start,sport AS Sport,meters/1000 AS km,seconds/60 AS Minuten, (extract(epoch from started)*1000)::bigint AS von,(extract(epoch from started+coalesce(seconds,86400)*interval '1 second')*1000)::bigint AS bis FROM workout WHERE $__timeFilter(started) ORDER BY started DESC",
         "table",
     )
     activity["fieldConfig"]["overrides"] = [
@@ -122,15 +122,22 @@ def generate(folder, prefix):
                         {
                             "title": "Aktivität öffnen",
                             "url": prefix
-                            + "/d/garmin-detail/detail?var-activity=${__value.raw}",
+                            + "/d/garmin-detail/detail?var-activity=${__value.raw}&from=${__data.fields.von}&to=${__data.fields.bis}",
                         }
                     ],
                 }
             ],
         }
     ]
+    for field in ("von", "bis"):
+        activity["fieldConfig"]["overrides"].append(
+            {
+                "matcher": {"id": "byName", "options": field},
+                "properties": [{"id": "custom.hidden", "value": True}],
+            }
+        )
     daily["training"].append(activity)
-    selected = "workout_id=CAST(${activity:sqlstring} AS bigint)"
+    selected = "workout_id=NULLIF(${activity:sqlstring},'')::bigint"
     daily["detail"] = [
         panel(
             "Runden",
@@ -196,6 +203,12 @@ def generate(folder, prefix):
         panel(
             "Detailmessungen",
             "SELECT metric AS Messwert,min(stamp) AS Beginn,max(stamp) AS Ende,count(*) AS Messpunkte FROM sample GROUP BY metric ORDER BY 1",
+            "table",
+        ),
+        panel(
+            "Detailabdeckung je Tag",
+            """SELECT (stamp AT TIME ZONE current_setting('TIMEZONE'))::date AS Datum,metric AS Messwert,
+            count(*) AS Messpunkte FROM sample WHERE $__timeFilter(stamp) GROUP BY 1,2 ORDER BY 1 DESC,2""",
             "table",
         ),
         panel(

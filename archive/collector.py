@@ -20,67 +20,61 @@ from archive import (
     wellness,
     workout,
 )
-from importer import fit_data, import_export, sample_rows
+from importer import fit_data, import_export, sample_rows, sleep_samples
 
 LOG = logging.getLogger(__name__)
 CONFIG = Path("/data/options.json")
 EXPORT = Path("/config/garmin.zip")
 
 
-class DayClient:
-    """The upstream parsers sometimes request the same endpoint more than once for a day."""
-
-    def __init__(self, client):
-        self.client = client
-        self.responses = {}
-
-    def __getattr__(self, name):
-        method = getattr(self.client, name)
-
-        def read(*args):
-            key = (name, args)
-            if key not in self.responses:
-                self.responses[key] = method(*args)
-            return self.responses[key]
-
-        return read
+def optional(method, day):
+    """Garmin may have no records for a metric on an older device or day."""
+    try:
+        return method(day) or {}
+    except Exception as error:
+        # The client wraps HTTP errors; preserve auth, rate limits and outages for retry.
+        cause = error
+        while cause is not None:
+            if getattr(getattr(cause, "response", None), "status_code", None) in (
+                404,
+                410,
+            ):
+                return {}
+            cause = cause.__cause__
+        raise
 
 
-def fetch_day(client, day):
-    import garmin_fetch as upstream
-
-    upstream.garmin_obj = cache = DayClient(client)
+def fetch_day(client, day, *, pause=time.sleep):
     stamp = str(day)
-    stats = cache.get_stats(stamp) or {}
-    nights = cache.get_sleep_data(stamp) or {}
-    hrv = cache.get_hrv_data(stamp) or {}
-    activities = cache.get_activities_by_date(stamp, stamp)
+
+    def read(method):
+        pause(1)
+        return optional(method, stamp)
+
+    stats = read(client.get_stats)
+    nights = read(client.get_sleep_data)
+    hrv = read(client.get_hrv_data)
+    heart = read(client.get_heart_rates)
+    stress = read(client.get_stress_data)
+    breath = read(client.get_respiration_data)
+    pause(1)
+    activities = client.get_activities_by_date(stamp, stamp)
     if not isinstance(activities, list):
         raise ValueError("Missing activity response")
     points = []
-    metrics = {
-        "HeartRate": "heart_rate",
-        "stressLevel": "stress",
-        "BodyBatteryLevel": "body_battery",
-        "hrvValue": "hrv",
-        "SleepStageLevel": "sleep_stage",
-        "BreathingRate": "respiration",
-    }
-    for read in (
-        upstream.get_intraday_hr,
-        upstream.get_intraday_stress,
-        upstream.get_intraday_hrv,
-        upstream.get_intraday_br,
-        upstream.get_sleep_data,
+    for key, rows, index in (
+        ("heart_rate", heart.get("heartRateValues"), 1),
+        ("stress", stress.get("stressValuesArray"), 1),
+        ("body_battery", stress.get("bodyBatteryValuesArray"), 2),
+        ("respiration", breath.get("respirationValuesArray"), 1),
     ):
-        if read == upstream.get_sleep_data and not (
-            nights.get("dailySleepDTO") or {}
-        ).get("sleepEndTimestampGMT"):
-            continue
-        for point in read(stamp):
-            for field, value in point["fields"].items():
-                if field in metrics and number(value):
-                    points.append((metrics[field], instant(point["time"]), value))
+        for row in rows or ():
+            if len(row) > index and row[0] is not None and number(row[index]):
+                points.append((key, instant(row[0]), row[index]))
+    for row in hrv.get("hrvReadings") or ():
+        if row.get("readingTimeGMT") and number(row.get("hrvValue")):
+            points.append(("hrv", instant(row["readingTimeGMT"]), row["hrvValue"]))
+    points.extend(sleep_samples(nights))
     with connect() as db:
         if stats:
             wellness(
@@ -120,11 +114,12 @@ def fetch_day(client, day):
                 uid is None
                 or a.get("manualActivity")
                 or db.execute(
-                    "SELECT 1 FROM workout_point WHERE workout_id=%s LIMIT 1", (wid,)
+                    "SELECT 1 FROM cloud_original WHERE workout_id=%s", (wid,)
                 ).fetchone()
             ):
                 continue
             try:
+                pause(1)
                 payload = client.download_activity(
                     uid, dl_fmt=client.ActivityDownloadFormat.ORIGINAL
                 )
@@ -145,6 +140,10 @@ def fetch_day(client, day):
                             io.BytesIO(activity.read(filename)),
                             activity_id=str(uid),
                             source_day=local_day,
+                        )
+                        db.execute(
+                            "INSERT INTO cloud_original VALUES(%s) ON CONFLICT DO NOTHING",
+                            (wid,),
                         )
         db.execute(
             """INSERT INTO checked_day VALUES(%s,now()) ON CONFLICT(day) DO UPDATE SET fetched=now()""",
@@ -197,7 +196,7 @@ def run():
             start = (
                 date.fromisoformat(first)
                 if first
-                else min(max(synced, default=recent[-1]), recent[-1])
+                else min(min(synced, default=recent[-1]), recent[-1])
             )
             backfill = (
                 start + timedelta(days=i)

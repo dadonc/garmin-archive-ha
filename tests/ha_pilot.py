@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from unittest.mock import patch
 from pathlib import Path
 
 from homeassistant import config_entries, loader
@@ -56,6 +57,23 @@ async def run(root):
         assert await asyncio.to_thread(counts) == (6, 12303)
         assert await hass.config_entries.async_reload(result["result"].entry_id)
         assert await asyncio.to_thread(counts) == (6, 12303)
+        from custom_components import garmin_archive
+
+        original_read = garmin_archive.read
+
+        async def late_sync(*args):
+            payload = await original_read(*args)
+            if args[-1] == "history":
+                payload["days"][0]["metrics"]["steps_today"] += 100
+            return payload
+
+        entry = result["result"]
+        with patch.object(garmin_archive, "read", late_sync):
+            await entry.runtime_data.async_refresh()
+            await get_instance(hass).async_block_till_done()
+            assert await asyncio.to_thread(counts) == (6, 12403)
+            await entry.runtime_data.async_refresh()
+            assert await asyncio.to_thread(counts) == (6, 12403)
         print(
             "Verified native entities, exact historic step sum, and idempotent config-entry reload in Home Assistant."
         )

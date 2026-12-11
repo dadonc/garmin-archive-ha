@@ -17,9 +17,9 @@ def request(path, headers=None, data=None):
         return res.read()
 
 
-def denied(path, headers, code):
+def denied(path, headers, code, data=None):
     try:
-        request(path, headers)
+        request(path, headers, data)
     except HTTPError as err:
         assert err.code == code, (path, err.code)
     else:
@@ -33,6 +33,15 @@ def run():
         denied(
             "8099" + path, {"X-Remote-User-Id": "00000000000000000000000000000002"}, 403
         )
+    denied(
+        "8099/api/ds/query",
+        {
+            "X-Remote-User-Id": "00000000000000000000000000000002",
+            "Content-Type": "application/json",
+        },
+        403,
+        b"{}",
+    )
     setup = request("8099/setup", OWNER).decode()
     key = unescape(re.search(r"<code>([^<]+)</code>", setup)[1])
     headers = {"Authorization": "Bearer " + key}
