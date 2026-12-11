@@ -1,3 +1,7 @@
+# 0.2.6
+
+Use the numeric value of each workout timestamp in Grafana data links, independently of the table’s display units.
+
 # 0.2.5
 
 Open Grafana workout details at the recorded start and end times. The activity table now preserves the exact time range in its links.
