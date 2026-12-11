@@ -1,3 +1,7 @@
+# 0.3.5
+
+Select additional reference dates with complete intensity windows. When a daily input is missing, verify a uniquely recoverable minute count from Garmin’s weekly mean separately.
+
 # 0.3.4
 
 Compare fitness-age totals with complete, dated Connect intensity records and unambiguous weekly averages. Show separately when these totals can be calculated automatically.

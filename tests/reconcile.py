@@ -473,7 +473,7 @@ print(
 
 from datetime import timedelta
 
-from fitness_totals import minute_total, publish_total, qualifying_days
+from fitness_totals import minute_total, publish_total, weekly_total
 
 start = date(2020, 4, 1)
 window = [
@@ -494,9 +494,9 @@ assert (
     )
     is None
 )
-assert qualifying_days({"numOfWeeksForIm": 6, "value": 1.6}) == 10
-assert qualifying_days({"numOfWeeksForIm": 16, "value": 1.6}) is None
-assert qualifying_days({"numOfWeeksForIm": 6, "value": 2}) is None
+assert weekly_total({"numOfWeeksForIm": 6, "value": 1.6}, 7) == 10
+assert weekly_total({"numOfWeeksForIm": 16, "value": 1.6}, 7) is None
+assert weekly_total({"numOfWeeksForIm": 6, "value": 2}, 7) is None
 with connect() as db:
     for offset, reference, candidate, expected in [
         (0, 10, 10, 10),
@@ -522,4 +522,31 @@ with connect() as db:
         assert seen.get("fitness_age_vigorous_days") == expected
 print(
     "Verified closed fitness-age windows, missing days, ambiguous precision and reference checks."
+)
+
+assert weekly_total({"numOfWeeksForIm": 6, "value": 21.5}, 7 * 1440) == 129
+
+from field_checks import plan_fitness_windows
+
+with connect() as db:
+    db.execute("DELETE FROM archive_status WHERE key='fitness_window_checks_v1'")
+    for i in range(10):
+        d = start + timedelta(days=i)
+        measured = datetime.combine(d, datetime.min.time(), UTC)
+        observe(db, "daily", {"vigorousIntensityMinutes": i}, d, measured, "export")
+        if i >= 4:
+            observe(db, "fitness_age", {"totalVigorousIMs": 21}, d, measured, "export")
+            db.execute(
+                "INSERT INTO source_record VALUES(%s,'fitness_age',%s,%s)",
+                ("fitness-window-" + str(i), d, Jsonb({"numOfWeeksForIM": 1})),
+            )
+    plan_fitness_windows(db)
+    plan_fitness_windows(db)
+    dates = db.execute(
+        "SELECT day FROM api_field_check WHERE metric='fitness_age_vigorous_minutes' AND day BETWEEN %s AND %s ORDER BY day",
+        (start, start + timedelta(days=9)),
+    ).fetchall()
+    assert dates == [(start + timedelta(days=6),), (start + timedelta(days=9),)]
+print(
+    "Verified reference dates with complete intensity windows and idempotent scheduling."
 )

@@ -7,7 +7,7 @@ from math import isfinite
 from observations import local_day, observation_time, observe
 
 
-def qualifying_days(component):
+def weekly_total(component, weekly_limit):
     # A weekly mean may be rounded or truncated. Find every integer day count
     # compatible with the supplied decimal precision in either direction.
     weeks, avg = component.get("numOfWeeksForIm"), component.get("value")
@@ -16,7 +16,7 @@ def qualifying_days(component):
         or not 1 <= weeks <= 52
         or not isinstance(avg, float)
         or not isfinite(avg)
-        or not 0 <= avg <= 7
+        or not 0 <= avg <= weekly_limit
     ):
         return None
     mean = Decimal(str(avg))
@@ -25,7 +25,8 @@ def qualifying_days(component):
     candidates = [
         i
         for i in range(
-            max(0, int(center) - weeks), min(7 * weeks, int(center) + weeks) + 1
+            max(0, int(center) - weeks),
+            min(weekly_limit * weeks, int(center) + weeks) + 1,
         )
         if abs(Decimal(i) - center) < resolution * weeks
     ]
@@ -39,7 +40,7 @@ def minute_total(rows, day, weeks):
     minutes = {}
     for row in rows:
         date = local_day(row, "daily")
-        if date not in days:
+        if date not in days or row.get("includesWellnessData") is False:
             continue
         value = (row.get("intensityMinutes") or {}).get("vigorous")
         if (
@@ -52,7 +53,8 @@ def minute_total(rows, day, weeks):
     return sum(minutes.values()) if minutes.keys() == days else None
 
 
-def publish_total(db, day, metric, field, value):
+def publish_total(db, day, metric, field, value, *, calculation=None):
+    proof_key = calculation or metric
     if value is None:
         return
     ref = db.execute(
@@ -63,13 +65,13 @@ def publish_total(db, day, metric, field, value):
         db.execute(
             """INSERT INTO api_total_check VALUES(%s,%s,%s) ON CONFLICT(metric,day)
             DO UPDATE SET matched=excluded.matched""",
-            (metric, day, ref[0] == value),
+            (proof_key, day, ref[0] == value),
         )
         if ref[0] != value:
             return
     elif not db.execute(
         "SELECT count(*)>=2 AND bool_and(matched) FROM api_total_check WHERE metric=%s",
-        (metric,),
+        (proof_key,),
     ).fetchone()[0]:
         return
     observe(
@@ -85,12 +87,12 @@ def totals(db, client, day, components, pause):
             day,
             "fitness_age_vigorous_days",
             "totalVigorousDays",
-            qualifying_days(days),
+            weekly_total(days, 7),
         )
     minutes = components.get("vigorousMinutesAvg") or {}
     weeks = minutes.get("numOfWeeksForIm")
     if minutes.get("stale") or type(weeks) is not int or not 1 <= weeks <= 12:
-        return False
+        return "kein datierter Bezugszeitraum"
     rows = []
     start = day - timedelta(days=7 * weeks - 1)
     while start <= day:
@@ -100,5 +102,20 @@ def totals(db, client, day, components, pause):
         rows.extend(payload.get("data") or [])
         start = end + timedelta(days=1)
     total = minute_total(rows, day, weeks)
-    publish_total(db, day, "fitness_age_vigorous_minutes", "totalVigorousIMs", total)
-    return total is not None
+    if total is not None:
+        publish_total(
+            db, day, "fitness_age_vigorous_minutes", "totalVigorousIMs", total
+        )
+        return "Tageswerte vollständig"
+    weekly = weekly_total(minutes, 7 * 1440)
+    if weekly is not None:
+        publish_total(
+            db,
+            day,
+            "fitness_age_vigorous_minutes",
+            "totalVigorousIMs",
+            weekly,
+            calculation="fitness_age_minutes_from_weekly_mean",
+        )
+        return "Wochenmittel auswertbar"
+    return "unvollständiges Zeitfenster"

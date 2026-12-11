@@ -98,8 +98,36 @@ EXTRA = {
 }
 
 
+def plan_fitness_windows(db):
+    if not db.execute("""INSERT INTO archive_status VALUES('fitness_window_checks_v1',
+            coalesce((SELECT value FROM archive_status WHERE key='export_signature'),''))
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        WHERE archive_status.value<>excluded.value RETURNING key""").fetchone():
+        return
+    # Sparse fitness-age observations can sit next to a gap in daily activity.
+    # Check both ends of the span that can actually supply the complete source window.
+    db.execute("""WITH refs AS (
+        SELECT v.day,v.value,(r.document->>'numOfWeeksForIM')::integer AS weeks
+        FROM summary_value v JOIN source_record r ON r.day=v.day AND r.family='fitness_age'
+        WHERE v.source='export' AND v.metric='fitness_age_vigorous_minutes'
+        AND r.document->>'numOfWeeksForIM' ~ '^[0-9]{1,2}$'
+    ), complete AS (
+        SELECT DISTINCT day,value FROM refs r WHERE weeks BETWEEN 1 AND 12 AND
+        (SELECT count(*) FROM summary_value s WHERE s.metric='vigorous_minutes' AND s.source='export'
+        AND s.day BETWEEN r.day-(7*weeks-1) AND r.day)=7*weeks
+    ), edges AS (
+        (SELECT * FROM complete ORDER BY day LIMIT 1) UNION
+        (SELECT * FROM complete ORDER BY day DESC LIMIT 1)
+    ) INSERT INTO api_field_check(metric,day,family,reference)
+      SELECT 'fitness_age_vigorous_minutes',day,'fitness_age',value FROM edges ON CONFLICT DO NOTHING""")
+    db.execute(
+        "UPDATE api_field_check SET result=NULL,requests=NULL,candidates=NULL WHERE metric='fitness_age_vigorous_minutes'"
+    )
+
+
 def plan_checks():
     with connect() as db:
+        plan_fitness_windows(db)
         if not db.execute(
             """INSERT INTO archive_status VALUES('dated_reader_checks_v1',coalesce((SELECT value FROM archive_status WHERE key='export_signature'),''))
             ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE archive_status.value<>excluded.value RETURNING key"""
@@ -250,10 +278,7 @@ def requests(db, client, family, day, methods, pause, inspect=None):
         pause(1)
         try:
             if name == "fitness_age_totals":
-                complete = totals(db, client, day, components, pause)
-                results.append(
-                    name + (" OK" if complete else " unvollständiges Zeitfenster")
-                )
+                results.append(name + " " + totals(db, client, day, components, pause))
                 continue
             if name in ("download_health_snapshot", "following_wellness_files"):
                 count = wellness_files(
