@@ -7,7 +7,14 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import psycopg
-from observations import catalog_rows, local_day, observation_time, observe, timestamp
+from observations import (
+    api_seen,
+    catalog_rows,
+    local_day,
+    observation_time,
+    observe,
+    timestamp,
+)
 from psycopg.types.json import Jsonb
 
 ZONE = ZoneInfo(os.getenv("TZ", "Europe/Berlin"))
@@ -77,6 +84,8 @@ def daily(db, day, values, source):
     values = {key: value for key, value in values.items() if number(value)}
     if not values:
         return
+    if source == "cloud":
+        api_seen(db, values)
     # Stage each source independently so replaying the export cannot undo a cloud correction.
     db.execute(
         """INSERT INTO day_source(day,source,metrics) VALUES (%s,%s,%s)

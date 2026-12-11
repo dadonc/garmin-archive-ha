@@ -7,6 +7,17 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from collector import backfill_days, fetch_day
+from connect_sources import (
+    electrocardiograms,
+    health,
+    hydration_log,
+    profile,
+    records,
+    snapshots,
+    step_intervals,
+    tolerance_week,
+    zones,
+)
 from importer import import_export, inventory
 from psycopg.types.json import Jsonb
 
@@ -146,3 +157,99 @@ assert backfill_days(date(2026, 12, 8), "2026-12-05", [date(2018, 1, 1)]) == [
     date(2026, 12, 6),
     date(2026, 12, 7),
 ]
+
+# The catalogue confirms individual fields only after an adapter consumes a real value.
+
+responses = {
+    "connectapi": {
+        "calendarDate": str(day),
+        "metrics": [{"type": "SKIN_TEMP_C", "value": -0.2, "status": "NORMAL"}],
+    },
+    "get_health_snapshots": [
+        {
+            "calendarDate": str(day),
+            "activityUuid": {"uuid": "synthetic-session"},
+            "startTimestampGMT": str(day) + "T10:00:00Z",
+            "summaryTypeDataList": [{"summaryType": "STRESS", "avgValue": 14}],
+        }
+    ],
+    "get_health_snapshot_epochs": [{"time": 1}],
+    "download_health_snapshot_session": None,
+    "get_ecg_list": {"content": [{"detailId": "synthetic-api"}]},
+    "get_ecg": {
+        "summary": {"detailId": "synthetic-api", "startTime": 1675285200000},
+        "reading": {"samples": [1, 2], "sampleRate": 100},
+    },
+    "get_current_biometrics": {"functionalThresholdPower": 145, "height": 175},
+    "get_latest_weight": {"calendarDate": str(day), "weight": 72000},
+    "get_heart_rate_zones": [
+        {"sport": "RUNNING", "zone1Floor": 85},
+        {"sport": "OTHER_SPORT", "zone1Floor": 321},
+    ],
+    "get_personal_record": [
+        {
+            "id": 123,
+            "typeId": 1,
+            "value": 240,
+            "prStartTimeGMT": str(day) + "T10:00:00Z",
+        }
+    ],
+    "get_hydration_all_data": {"valueInML": 1500, "containerSizeInML": 250},
+    "get_running_tolerance": [
+        {"calendarDate": str(day), "totalDistance": 12000, "tolerance": 150}
+    ],
+    "get_steps_data": [{"startGMT": str(day) + "T11:00:00Z", "steps": 42}],
+}
+
+
+def read_source(name, *args):
+    return responses[name]
+
+
+with connect() as db:
+    for _ in range(2):
+        for handler in (
+            health,
+            snapshots,
+            electrocardiograms,
+            profile,
+            records,
+            hydration_log,
+            tolerance_week,
+            step_intervals,
+        ):
+            handler(db, read_source, day)
+        zones(db, read_source, day, "hr_zones", "get_heart_rate_zones")
+    proofs = {r[0] for r in db.execute("SELECT metric FROM api_seen")}
+    assert {
+        "health_skin_temp",
+        "private:ecg",
+        "private:snapshot",
+        "snapshot_stress_avg",
+        "private:personal_records",
+        "hr_zones_running_1",
+        "profile_weight",
+        "ftp",
+        "run_week_distance",
+        "detail:steps_interval",
+    } <= proofs
+    assert {
+        "hr_zones_default_1",
+        "hydration_last_drink",
+        "estimated_event_sweat_loss",
+        "private:snapshot_fit",
+    }.isdisjoint(proofs)
+    assert db.execute("SELECT count(*) FROM api_snapshot").fetchone() == (1,)
+    assert db.execute("SELECT count(*) FROM api_ecg").fetchone() == (1,)
+    assert db.execute("SELECT count(*) FROM api_personal_record").fetchone() == (1,)
+    assert db.execute(
+        "SELECT value FROM summary_value WHERE day=%s AND metric='profile_weight' AND source='cloud'",
+        (day,),
+    ).fetchone() == (72,)
+    assert all(
+        "synthetic-api" not in str(row) and "synthetic-session" not in str(row)
+        for row in projection(db)
+    )
+print(
+    "Verified exact per-field API evidence, privacy, units, empty endpoints and repeat sync."
+)

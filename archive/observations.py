@@ -48,6 +48,19 @@ JSON_KINDS = {
     "userbiometrics": "bio_history",
 }
 CLOUD_FAMILIES = set(CLOUD_READERS) | {
+    "skin",
+    "health",
+    "snapshot",
+    "tolerance_week",
+    "hydration_log",
+    "bio_history",
+    "biometrics",
+    "hr_zones_default",
+    "hr_zones_running",
+    "hr_zones_cycling",
+    "power_zones_default",
+    "power_zones_running",
+    "power_zones_cycling",
     "daily",
     "sleep",
     "respiration",
@@ -90,7 +103,7 @@ def local_day(row, family):
     if family == "bio_history":
         value = (row.get("metaData") or {}).get("calendarDate", value)
     if family == "personal_records":
-        value = row.get("prStartTimeLocal")
+        value = row.get("prStartTimeLocal") or value
         utc = row.get("prStartTimeGMT") or row.get("createdDate")
         if not value and utc:
             return (
@@ -176,7 +189,9 @@ def catalog_rows():
             label,
             unit,
             FAMILIES.get(k, "training" if "workout" in k else "daily"),
-            "Sync und Export" if live else "Export",
+            "API eingerichtet · bisher nur Export belegt"
+            if live
+            else "Export erforderlich",
         )
 
 
@@ -192,7 +207,15 @@ def record_fields(db, family, paths):
         )
 
 
-def observe(db, family, row, day, stamp, source, audit=None):
+def api_seen(db, keys):
+    if keys:
+        db.execute(
+            "INSERT INTO api_seen SELECT unnest(%s::text[]) ON CONFLICT DO NOTHING",
+            (list(keys),),
+        )
+
+
+def observe(db, family, row, day, stamp, source, audit=None, *, api_fit=False):
     if family == "vo2":
         sport = str(row.get("sport", "")).lower()
         family = (
@@ -204,6 +227,8 @@ def observe(db, family, row, day, stamp, source, audit=None):
         )
     if family in ("hr_zones", "power_zones"):
         sport = str(row.get("sport", "")).lower()
+        if sport not in ("running", "cycling", "default", "", "all", "generic"):
+            return
         family += "_" + (sport if sport in ("running", "cycling") else "default")
     fields = FIELDS.get(family, {})
     values = {}
@@ -235,6 +260,8 @@ def observe(db, family, row, day, stamp, source, audit=None):
             and (v >= 0 or key in SIGNED)
         ):
             values[key] = v if divisor == 1 else v / divisor
+    if source == "cloud" or api_fit:
+        api_seen(db, values)
     if not day and values:
         db.execute(
             """INSERT INTO summary_snapshot(metric,value) SELECT key,value FROM jsonb_each(%s)

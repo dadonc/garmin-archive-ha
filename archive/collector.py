@@ -9,9 +9,10 @@ import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from connect_sources import sync_sources
 from importer import fit_data, import_export, sample_rows, sleep_samples
 from metrics import CLOUD_READERS
-from observations import observation_time, observe
+from observations import api_seen, observation_time, observe
 from remote import collect_family, family_gaps
 
 from archive import (
@@ -106,6 +107,13 @@ def fetch_day(client, day, *, pause=time.sleep):
                 "last_night_average": summary.get("lastNightAvg"),
                 "last_night_5_min_high": summary.get("lastNight5MinHigh"),
                 "status": summary.get("status"),
+                "baseline_low_upper": (summary.get("baseline") or {}).get("lowUpper"),
+                "baseline_balanced_lower": (summary.get("baseline") or {}).get(
+                    "balancedLow"
+                ),
+                "baseline_balanced_upper": (summary.get("baseline") or {}).get(
+                    "balancedUpper"
+                ),
             },
             day,
             observation_time(summary, day),
@@ -153,12 +161,16 @@ def fetch_day(client, day, *, pause=time.sleep):
                         None,
                     )
                     if filename:
-                        fit_data(
+                        imported = fit_data(
                             db,
                             io.BytesIO(activity.read(filename)),
                             activity_id=str(uid),
                             source_day=local_day,
+                            api_fit=True,
                         )
+                        if not imported:
+                            continue
+                        api_seen(db, ["private:workout_fit"])
                         db.execute(
                             "INSERT INTO cloud_original VALUES(%s) ON CONFLICT DO NOTHING",
                             (wid,),
@@ -294,6 +306,7 @@ def run():
                         ).fetchone()
                         if not fresh:
                             collect_family(db, client, family, day)
+            sync_sources(client, today)
             gaps = []
             if first and mode == "full":
                 with connect() as db:

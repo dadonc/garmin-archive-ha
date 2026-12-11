@@ -1,3 +1,7 @@
+# 0.3.0
+
+Collect daily Garmin wellness FITs, ECGs, Health Snapshots, Health Status, zones, personal records, biometric settings, weekly running tolerance and the recorded HRV baseline. Detailed recordings stay private. Datenabdeckung identifies individual fields actually received through the API and shows where an export is still needed.
+
 # 0.2.6
 
 Use the numeric value of each workout timestamp in Grafana data links, independently of the table’s display units.

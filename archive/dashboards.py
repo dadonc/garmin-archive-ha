@@ -163,8 +163,11 @@ def generate(folder, prefix):
         panel(
             "Persönliche Rekorde in Garmin Connect",
             """SELECT day AS Datum,document->>'personalRecordType' AS Rekord, document->>'value' AS Garmin_Quellwert,
-            document->>'current' AS Aktuell,document->>'confirmed' AS Bestätigt FROM source_record
-            WHERE family='personal_records' ORDER BY day DESC""",
+            document->>'current' AS Aktuell,document->>'confirmed' AS Bestätigt FROM (
+              SELECT day,document FROM api_personal_record
+              UNION ALL SELECT day,document FROM source_record r WHERE family='personal_records'
+              AND NOT EXISTS (SELECT 1 FROM api_personal_record a WHERE a.id=r.document->>'personalRecordId')
+            ) combined ORDER BY day DESC""",
             "table",
         )
     ]
@@ -316,9 +319,36 @@ def generate(folder, prefix):
             panel(
                 "Quellen und Verfügbarkeit",
                 """WITH vals AS (SELECT day,key FROM ha_daily CROSS JOIN LATERAL jsonb_object_keys(metrics) key)
-            SELECT c.label AS Messwert,'sensor.garmin_'||c.metric AS Entität,c.family AS Familie,c.updating AS Aktualisierung,
+            SELECT c.label AS Messwert,'sensor.garmin_'||c.metric AS Entität,c.family AS Familie,
+            CASE WHEN proof.metric IS NOT NULL THEN 'Automatisch · API bestätigt'
+                 WHEN c.metric LIKE 'workout%' THEN 'Automatisch · aus Aktivitäten berechnet'
+                 ELSE c.updating END AS Aktualisierung,
             min(v.day) AS Beginn,max(v.day) AS Ende,count(v.day) AS Tage,max(v.day)-min(v.day)+1-count(v.day) AS Tage_ohne_Wert
-            FROM metric_catalog c LEFT JOIN vals v ON c.metric=v.key WHERE v.key IS NOT NULL OR EXISTS (SELECT 1 FROM summary_snapshot u WHERE u.metric=c.metric) GROUP BY c.metric ORDER BY c.label""",
+            FROM metric_catalog c LEFT JOIN api_seen proof USING(metric) LEFT JOIN vals v ON c.metric=v.key WHERE v.key IS NOT NULL OR EXISTS (SELECT 1 FROM summary_snapshot u WHERE u.metric=c.metric) GROUP BY c.metric,proof.metric ORDER BY c.label""",
+                "table",
+            ),
+            panel(
+                "Private Datenquellen",
+                """SELECT s.label AS Quelle,
+                CASE WHEN a.metric IS NOT NULL THEN 'Automatisch · API bestätigt'
+                     WHEN s.automatic THEN 'API eingerichtet · noch kein Nachweis'
+                     ELSE 'Export erforderlich' END AS Aktualisierung
+                FROM (VALUES
+                 ('private:ecg','EKG · Signal',true),
+                 ('private:ecg_summary','EKG · Garmin-Einstufung',true),
+                 ('private:ecg_original','EKG · ursprüngliche Geräte-FIT-Datei',false),
+                 ('private:wellness_fit','Tägliche Wellness-FIT-Dateien',true),
+                 ('private:device_backup','Gerätesicherungen und Trainingszustandsdateien außerhalb der täglichen FIT-Pakete',false),
+                 ('private:snapshot','Health Snapshot · Sitzung',true),
+                 ('private:snapshot_epochs','Health Snapshot · Zeitreihe',true),
+                 ('private:snapshot_fit','Health Snapshot · FIT-Datei',true),
+                 ('private:personal_records','Persönliche Rekorde',true),
+                 ('private:workout_fit','Aktivitäten · Original-FIT',true),
+                 ('detail:steps_interval','Schritte je Garmin-Zeitintervall',true),
+                 ('detail:monitoring_steps','Schritte aus der FIT-Aufzeichnung',true),
+                 ('detail:spo2','Pulse Ox · Einzelmessungen',true),
+                 ('detail:skin_temp_night','Hauttemperatur · Nachtmessungen',true)
+                ) s(metric,label,automatic) LEFT JOIN api_seen a USING(metric) ORDER BY 1""",
                 "table",
             ),
             panel(

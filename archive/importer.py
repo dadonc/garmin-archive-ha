@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from fit_records import SAMPLES, STAGE, SUMMARY, FitFile, audit_fit, detail_fields
 from fit_records import FitDecodeError as FitParseError
 from observations import (
+    api_seen,
     flush_audit,
     kind_of,
     local_day,
@@ -171,7 +172,17 @@ def sample_rows(db, rows, priority):
         )
 
 
-def fit_data(db, file, selected=None, activity_id=None, source_day=None, audit=None):
+def fit_data(
+    db,
+    file,
+    selected=None,
+    activity_id=None,
+    source_day=None,
+    audit=None,
+    *,
+    api_fit=False,
+    wellness_only=False,
+):
     fit = FitFile(file)
 
     def preserve():
@@ -183,7 +194,7 @@ def fit_data(db, file, selected=None, activity_id=None, source_day=None, audit=N
     if audit is not None:
         audit_fit(audit, fit)
     sessions = [m.get_values() for m in fit.get_messages("session")]
-    if sessions:
+    if sessions and not wellness_only:
         first = sessions[0]
         start = first.get("start_time")
         if not start:
@@ -226,7 +237,14 @@ def fit_data(db, file, selected=None, activity_id=None, source_day=None, audit=N
         )
         for session in sessions:
             observe(
-                db, "session_" + sport_group(sport), session, day, start, "fit", audit
+                db,
+                "session_" + sport_group(sport),
+                session,
+                day,
+                start,
+                "fit",
+                audit,
+                api_fit=api_fit,
             )
         for kind in ("record", "lap", "length", "split", "split_summary"):
             points = []
@@ -271,7 +289,14 @@ def fit_data(db, file, selected=None, activity_id=None, source_day=None, audit=N
         family = SUMMARY.get(msg.name)
         if family:
             observe(
-                db, family, data, anchor.astimezone(ZONE).date(), anchor, "fit", audit
+                db,
+                family,
+                data,
+                anchor.astimezone(ZONE).date(),
+                anchor,
+                "fit",
+                audit,
+                api_fit=api_fit,
             )
         for key, metric in SAMPLES.get(msg.name, {}).items():
             value = data.get(key)
@@ -282,6 +307,8 @@ def fit_data(db, file, selected=None, activity_id=None, source_day=None, audit=N
             ):
                 rows.append((metric, anchor, value))
     sample_rows(db, rows, 0)
+    if api_fit:
+        api_seen(db, {"detail:" + metric for metric, _, _ in rows})
     if matched:
         preserve()
     return matched
