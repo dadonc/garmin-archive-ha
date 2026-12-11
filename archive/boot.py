@@ -268,7 +268,10 @@ def main():
     if supervisor:
         discovery = {
             "service": "garmin_archive",
-            "config": {"host": info["hostname"], "token": read_env["SUMMARY_KEY"]},
+            "config": {
+                "host": info.get("hostname") or info["slug"].replace("_", "-"),
+                "token": read_env["SUMMARY_KEY"],
+            },
         }
         request = Request(
             "http://supervisor/discovery",
