@@ -34,10 +34,16 @@ networks:
         - subnet: 172.30.32.0/28
 YAML
 compose=(docker compose -p "$project" -f "$work/compose.yml")
-trap '"${compose[@]}" down' EXIT
+cleanup() {
+  result=$?
+  if ((result != 0)); then "${compose[@]}" logs --tail=80 archive; fi
+  "${compose[@]}" down
+  exit "$result"
+}
+trap cleanup EXIT
 "${compose[@]}" up -d
 for _ in {1..120}; do
-  if "${compose[@]}" exec -T archive python -c 'import socket; socket.create_connection(("127.0.0.1",8099),1)' 2>/dev/null; then break; fi
+  if "${compose[@]}" exec -T archive python -c 'import socket; [socket.create_connection(("127.0.0.1",port),1).close() for port in (8097,8098,8099)]' 2>/dev/null; then break; fi
   if ! "${compose[@]}" ps --status running --services | grep -qx archive; then
     "${compose[@]}" logs --tail=40 archive
     exit 1
