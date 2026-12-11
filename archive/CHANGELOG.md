@@ -1,3 +1,7 @@
+# 0.2.3
+
+Read Garmin’s GMT date format in account personal records and retry previously unreadable members when a new importer revisits the export.
+
 # 0.2.2
 
 Enable large request streaming in the HAOS Supervisor manifest. Add private Garmin Connect personal records to the activity archive.

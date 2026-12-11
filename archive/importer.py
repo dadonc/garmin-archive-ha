@@ -383,7 +383,7 @@ def import_export(path, mode):
         done = {
             r[0]
             for r in db.execute(
-                "SELECT member FROM imported_file WHERE digest=%s AND selection=%s",
+                "SELECT member FROM imported_file WHERE digest=%s AND selection=%s AND outcome NOT LIKE 'unreadable %%'",
                 (digest, selection),
             )
         }
@@ -412,14 +412,14 @@ def import_export(path, mode):
                             db, {k: v for k, v in audit.items() if seen.get(k) != v}
                         )
                         db.execute(
-                            "INSERT INTO imported_file VALUES (%s,%s,%s,%s)",
+                            "INSERT INTO imported_file VALUES (%s,%s,%s,%s) ON CONFLICT(digest,member,selection) DO UPDATE SET outcome=excluded.outcome",
                             (digest, name, selection, outcome),
                         )
                     seen.update(audit)
                 except (FitParseError, ValueError, KeyError, TypeError) as err:
                     with db.transaction():
                         db.execute(
-                            "INSERT INTO imported_file VALUES (%s,%s,%s,%s)",
+                            "INSERT INTO imported_file VALUES (%s,%s,%s,%s) ON CONFLICT(digest,member,selection) DO UPDATE SET outcome=excluded.outcome",
                             (
                                 digest,
                                 name,

@@ -76,7 +76,12 @@ def timestamp(value):
             value / (1000 if abs(value) > 100000000000 else 1), UTC
         )
     if not isinstance(value, datetime):
-        value = datetime.fromisoformat(value)
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            value = datetime.strptime(value, "%a %b %d %H:%M:%S GMT %Y").replace(
+                tzinfo=UTC
+            )
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 

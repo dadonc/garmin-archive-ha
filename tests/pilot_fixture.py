@@ -77,7 +77,9 @@ def generate(path):
                 {
                     "personalRecords": [
                         {
-                            "prStartTimeGMT": dates[-1].isoformat(),
+                            "prStartTimeGMT": dates[-1].strftime(
+                                "%a %b %d %H:%M:%S GMT %Y"
+                            ),
                             "personalRecordType": "Best 1km Run",
                             "value": 300,
                             "confirmed": True,

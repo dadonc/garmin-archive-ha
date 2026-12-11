@@ -189,7 +189,7 @@ def attempt_export(mode, failed_signature, retry_at):
             mark(db, "export_result", "Kein Lesezugriff auf den Exportordner")
         return None, 0
     if source.is_file():
-        signature = f"v2.2:{stat.st_size}:{stat.st_mtime_ns}:{mode}"
+        signature = f"v2.3:{stat.st_size}:{stat.st_mtime_ns}:{mode}"
         if signature == failed_signature and time.monotonic() < retry_at:
             return failed_signature, retry_at
         with connect() as db:
