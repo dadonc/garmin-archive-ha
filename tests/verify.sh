@@ -52,7 +52,18 @@ docker run --rm --network "${project}_pilot" --entrypoint python -v "$root/tests
 "${compose[@]}" exec -T -u postgres archive pg_dump -Fc garmin > archive.dump
 "${compose[@]}" exec -T -u postgres archive createdb garmin_restore_check
 "${compose[@]}" exec -T -u postgres archive pg_restore --exit-on-error -d garmin_restore_check < archive.dump
-test "$("${compose[@]}" exec -T -u postgres archive psql -XAt -d garmin_restore_check -c 'select count(*) from workout_point')" = 4
+# Verify summaries, precise points, samples and import checkpoints in the independent restore.
+content="select jsonb_agg(to_jsonb(snapshot) order by source, val::text) from (
+  select 'daily' source, to_jsonb(d) val from ha_daily d
+  union all select 'workout', to_jsonb(w) from workout w
+  union all select 'point', to_jsonb(p) from workout_point p
+  union all select 'sample', to_jsonb(s) from sample s
+  union all select 'checkpoint', to_jsonb(i) from imported_file i
+) snapshot"
+expected=$("${compose[@]}" exec -T -u postgres archive psql -XAt -d garmin -c "$content")
+test -n "$expected"
+test "$("${compose[@]}" exec -T -u postgres archive psql -XAt -d garmin_restore_check -c "$content")" = "$expected"
+test "$("${compose[@]}" exec -T -u postgres archive psql -XAt -d garmin -c "select has_table_privilege('garmin_reader','workout','SELECT'), has_table_privilege('garmin_reader','workout','UPDATE')")" = 't|f'
 "${compose[@]}" restart archive
 for _ in {1..60}; do
   if "${compose[@]}" exec -T -u postgres archive pg_isready -q; then break; fi

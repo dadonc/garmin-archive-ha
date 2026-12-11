@@ -9,7 +9,7 @@ from pathlib import Path
 
 from archive import connect, projection, daily
 from importer import import_export, inventory
-from collector import fetch_day
+from collector import backfill_days, fetch_day
 
 os.environ.update(
     POSTGRES_HOST="127.0.0.1",
@@ -110,3 +110,12 @@ with connect() as db:
 print(
     "Verified paced cloud ingestion, missing optional metrics, FIT-only inventory and damaged member isolation."
 )
+
+
+# An old pilot month must not turn a bounded preview into a multi-year cloud import.
+assert backfill_days(date(2026, 12, 8), "2026-12-05", [date(2018, 1, 1)]) == [
+    date(2018, 1, 1),
+    date(2026, 12, 5),
+    date(2026, 12, 6),
+    date(2026, 12, 7),
+]

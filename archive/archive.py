@@ -178,7 +178,7 @@ def workout(db, uid, start, day, sport, seconds, meters, source):
 
 def mark(db, key, value):
     db.execute(
-        "INSERT INTO archive_status VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "INSERT INTO archive_status VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE archive_status.value IS DISTINCT FROM excluded.value",
         (key, value),
     )
 

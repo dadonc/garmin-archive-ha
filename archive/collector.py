@@ -152,29 +152,55 @@ def fetch_day(client, day, *, pause=time.sleep):
         mark(db, "last_sync", datetime.now(UTC).isoformat())
 
 
+def backfill_days(end, first, pilot_days):
+    start = date.fromisoformat(first)
+    days = {start + timedelta(days=n) for n in range(max(0, (end - start).days))}
+    days.update(d for d in pilot_days if d < end)
+    return sorted(days)
+
+
+def attempt_export(mode, failed_signature, retry_at):
+    if EXPORT.is_file():
+        stat = EXPORT.stat()
+        signature = f"{stat.st_size}:{stat.st_mtime_ns}:{mode}"
+        if signature == failed_signature and time.monotonic() < retry_at:
+            return failed_signature, retry_at
+        with connect() as db:
+            done = db.execute(
+                "SELECT value FROM archive_status WHERE key='export_signature'"
+            ).fetchone()
+        if not done or done[0] != signature:
+            with connect() as db:
+                mark(db, "import_status", "Import läuft")
+            try:
+                import_export(EXPORT, mode)
+            except (zipfile.BadZipFile, ValueError, OSError) as exc:
+                with connect() as db:
+                    mark(
+                        db,
+                        "export_result",
+                        "Export erneut prüfen: " + type(exc).__name__,
+                    )
+                return signature, time.monotonic() + 3600
+            with connect() as db:
+                mark(db, "export_signature", signature)
+    return None, 0
+
+
 def run():
     from garminconnect import Garmin
 
     logging.basicConfig(level=logging.INFO)
     delay = 60
     client = None
+    failed_signature, retry_at = None, 0
     while True:
         try:
             options = json.loads(CONFIG.read_text())
             mode = options["export_mode"]
-            if EXPORT.is_file():
-                stat = EXPORT.stat()
-                signature = f"{stat.st_size}:{stat.st_mtime_ns}:{mode}"
-                with connect() as db:
-                    done = db.execute(
-                        "SELECT value FROM archive_status WHERE key='export_signature'"
-                    ).fetchone()
-                if not done or done[0] != signature:
-                    with connect() as db:
-                        mark(db, "import_status", "Import läuft")
-                    import_export(EXPORT, mode)
-                    with connect() as db:
-                        mark(db, "export_signature", signature)
+            failed_signature, retry_at = attempt_export(
+                mode, failed_signature, retry_at
+            )
             tokens = Path(os.environ["TOKEN_DIR"])
             if not any(tokens.glob("*.json")):
                 with connect() as db:
@@ -190,31 +216,27 @@ def run():
                 raw = db.execute(
                     "SELECT value FROM archive_status WHERE key='export_inventory'"
                 ).fetchone()
-            recent = [today - timedelta(days=d) for d in range(3)]
-            oldest = json.loads(raw[0]).get("first") if raw else None
-            first = options.get("cloud_start") or (oldest if mode == "full" else None)
-            start = (
-                date.fromisoformat(first)
-                if first
-                else min(min(synced, default=recent[-1]), recent[-1])
-            )
-            backfill = (
-                start + timedelta(days=i)
-                for i in range(max(0, (recent[-1] - start).days))
-            )
-            if oldest and mode == "pilot" and not first:
-                with connect() as db:
-                    pilot_days = [
+                db.execute(
+                    "INSERT INTO archive_status(key,value) VALUES('cloud_live_since',%s) ON CONFLICT DO NOTHING",
+                    (str(today - timedelta(days=2)),),
+                )
+                live_since = db.execute(
+                    "SELECT value FROM archive_status WHERE key='cloud_live_since'"
+                ).fetchone()[0]
+                pilot_days = (
+                    [
                         row[0]
                         for row in db.execute(
-                            "SELECT day FROM day_source WHERE source='export' UNION SELECT day FROM workout ORDER BY day"
+                            "SELECT day FROM day_source WHERE source='export' UNION SELECT day FROM workout"
                         )
                     ]
-                from itertools import chain
-
-                backfill = dict.fromkeys(
-                    chain(backfill, (d for d in pilot_days if d < recent[-1]))
+                    if mode == "pilot" and raw
+                    else []
                 )
+            recent = [today - timedelta(days=d) for d in range(3)]
+            oldest = json.loads(raw[0]).get("first") if raw else None
+            first = (options.get("cloud_start") or oldest) if mode == "full" else None
+            backfill = backfill_days(recent[-1], first or live_since, pilot_days)
             pending = [
                 day
                 for day in recent
