@@ -28,9 +28,10 @@ with connect() as db:
     day = date.fromisoformat(before[0]["day"])
     daily(db, day, {"steps_today": 4200}, "cloud")
     # Simulate restarting the full import between source members.
-    db.execute(
-        "INSERT INTO imported_file SELECT digest,member,'full' FROM imported_file WHERE member LIKE '%sleepData.json' AND selection='pilot' ON CONFLICT DO NOTHING"
+    inserted = db.execute(
+        "INSERT INTO imported_file SELECT digest,member,'full:2',outcome FROM imported_file WHERE member LIKE '%sleepData.json' AND selection='pilot:2' ON CONFLICT DO NOTHING"
     )
+    assert inserted.rowcount == 1
 import_export(Path("/config/garmin.zip"), "full")
 import_export(Path("/config/garmin.zip"), "pilot")
 with connect() as db:

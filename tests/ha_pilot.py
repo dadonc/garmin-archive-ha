@@ -43,6 +43,9 @@ async def run(root):
             ("steps_today", "4103"),
             ("resting_heart_rate", "55"),
             ("sleep_hours", "7.0"),
+            ("training_readiness", "75"),
+            ("health_skin_temp", "-0.4"),
+            ("vo2max_running", "45"),
             ("workout_km_running", "1.5"),
         ):
             state = hass.states.get("sensor.garmin_" + key)

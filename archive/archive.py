@@ -2,11 +2,12 @@
 
 import math
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import psycopg
+from observations import catalog_rows, local_day, observation_time, observe
 from psycopg.types.json import Jsonb
 
 ZONE = ZoneInfo(os.getenv("TZ", "Europe/Berlin"))
@@ -37,6 +38,12 @@ def connect():
 def initialize():
     with connect() as db:
         db.execute(Path(__file__).with_name("archive.sql").read_text())
+        with db.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO metric_catalog VALUES(%s,%s,%s,%s,%s) ON CONFLICT(metric)
+                DO UPDATE SET label=excluded.label,unit=excluded.unit,family=excluded.family,updating=excluded.updating""",
+                catalog_rows(),
+            )
 
 
 def instant(value):
@@ -69,9 +76,11 @@ def daily(db, day, values, source):
     )
 
 
-def wellness(db, data, source):
+def wellness(db, data, source, audit=None):
     if not data.get("includesWellnessData", True):
         return
+    day = local_day(data, "daily")
+    observe(db, "daily", data, day, observation_time(data, day), source, audit)
     values = {k: data.get(v) for k, v in DAILY.items()}
     for key, field, divisor in [
         ("distance_today", "totalDistanceMeters", 1000),
@@ -79,19 +88,23 @@ def wellness(db, data, source):
     ]:
         if number(data.get(field)):
             values[key] = data[field] / divisor
-    daily(db, date.fromisoformat(data["calendarDate"]), values, source)
+    daily(db, day, values, source)
 
 
-def sleep(db, record, source):
+def sleep(db, record, source, audit=None):
+    day = local_day(record, "sleep")
+    observe(db, "sleep", record, day, observation_time(record, day), source, audit)
     stages = ("deepSleepSeconds", "lightSleepSeconds", "remSleepSeconds")
     seconds = record.get("sleepTimeSeconds")
     if seconds is None and all(number(record.get(k)) for k in stages):
         seconds = sum(record[k] for k in stages)
     scores = record.get("sleepScores") or {}
-    score = (scores.get("overall") or {}).get("value", record.get("overallSleepScore"))
+    score = (scores.get("overall") or {}).get(
+        "value", record.get("overallSleepScore", scores.get("overallScore"))
+    )
     daily(
         db,
-        record["calendarDate"],
+        day,
         {
             "sleep_hours": seconds / 3600 if number(seconds) else None,
             "sleep_score": score,

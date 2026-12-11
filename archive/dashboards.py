@@ -2,6 +2,8 @@
 
 import json
 
+from metrics import METRICS
+
 DS = {"type": "grafana-postgresql-datasource", "uid": "garmin_postgres"}
 PAGES = {
     "overview": "Heute",
@@ -10,6 +12,8 @@ PAGES = {
     "training": "Training",
     "detail": "Aktivitätsdetails",
     "coverage": "Datenabdeckung",
+    "metrics": "Messwerte",
+    "ecg": "EKG",
 }
 
 
@@ -95,6 +99,66 @@ def generate(folder, prefix):
                 unit=unit,
             )
         )
+    for board, title, unit, keys in [
+        (
+            "overview",
+            "Energieumsatz",
+            "kcal",
+            ["calories", "active_calories", "basal_calories"],
+        ),
+        (
+            "sleep",
+            "Schlafphasen · Dauer",
+            "m",
+            ["sleep_deep", "sleep_light", "sleep_rem", "sleep_awake"],
+        ),
+        (
+            "sleep",
+            "Nächtlicher Sauerstoffgehalt",
+            "percent",
+            ["sleep_spo2", "sleep_spo2_min"],
+        ),
+        (
+            "sleep",
+            "Nächtliche Hauttemperatur · Abweichung",
+            "celsius",
+            ["skin_temp_delta", "skin_temp_delta_week"],
+        ),
+        (
+            "heart",
+            "Atemfrequenz",
+            "short",
+            ["respiration_avg", "respiration_min", "respiration_max"],
+        ),
+    ]:
+        daily[board].append(chart(title, {k: METRICS[k][0] for k in keys}, unit))
+    daily["metrics"] = [
+        panel(
+            "Messwert im Verlauf",
+            """SELECT day::timestamptz AS time,(metrics->>${metric:sqlstring})::float8 AS Wert
+            FROM ha_daily WHERE $__timeFilter(day::timestamptz) AND jsonb_typeof(metrics->${metric:sqlstring})='number' ORDER BY 1""",
+        ),
+        panel(
+            "Beobachtungen",
+            """SELECT measured AS Zeitpunkt,source AS Quelle,metrics->>${metric:sqlstring} AS Wert
+            FROM summary_event WHERE $__timeFilter(measured) AND metrics ? ${metric:sqlstring} ORDER BY measured DESC""",
+            "table",
+        ),
+    ]
+    daily["ecg"] = [
+        panel(
+            "Aufzeichnungen",
+            """SELECT recorded AS Aufnahme,document->'summary'->>'rhythmClassification' AS Garmin_Einstufung,
+          document->'reading'->>'durationInSeconds' AS Sekunden, document->'reading'->>'sampleRate' AS Hz FROM ecg_record ORDER BY recorded DESC""",
+            "table",
+        ),
+        panel(
+            "EKG-Aufzeichnung",
+            """SELECT recorded+((n-1)::double precision/nullif((document->'reading'->>'sampleRate')::float8,0))*interval '1 second' AS time,
+          value::float8 AS Signal FROM ecg_record CROSS JOIN LATERAL jsonb_array_elements_text(document->'reading'->'samples') WITH ORDINALITY p(value,n)
+          WHERE id=${recording:sqlstring} ORDER BY n""",
+        ),
+    ]
     daily["training"] = []
     for period, label in (("week", "Woche"), ("month", "Monat"), ("year", "Jahr")):
         daily["training"].append(
@@ -136,6 +200,13 @@ def generate(folder, prefix):
             }
         )
     daily["training"].append(activity)
+    for title, keys in [
+        ("Trainingsbereitschaft", ["training_readiness"]),
+        ("Trainingsbelastung", ["training_load_acute", "training_load_chronic"]),
+        ("Lauftoleranz", ["run_tolerance", "run_acute_distance"]),
+        ("Leistungswerte", ["hill_score", "endurance_score"]),
+    ]:
+        daily["training"].append(chart(title, {k: METRICS[k][0] for k in keys}))
     selected = "workout_id=NULLIF(${activity:sqlstring},'')::bigint"
     daily["detail"] = [
         panel(
@@ -152,6 +223,10 @@ def generate(folder, prefix):
         ("power", "Leistung", "watt"),
         ("speed", "Geschwindigkeit", "velocityms"),
         ("pace", "Tempo (min/km)", "m"),
+        ("stance_time", "Bodenkontaktzeit", "ms"),
+        ("step_length", "Schrittlänge", "lengthmm"),
+        ("vertical_oscillation", "Vertikale Bewegung", "lengthmm"),
+        ("vertical_ratio", "Vertikales Verhältnis", "percent"),
     ):
         expr = (
             "1000/nullif((fields->>'speed')::float8,0)/60"
@@ -165,6 +240,15 @@ def generate(folder, prefix):
                 unit=unit,
             )
         )
+    daily["detail"].append(
+        panel(
+            "Schwimmbahnen",
+            f"""SELECT seq+1 AS Bahn,stamp AS Zeitpunkt,fields->>'length_type' AS Art,
+        fields->>'swim_stroke' AS Schwimmstil, (fields->>'total_strokes')::float8 AS Züge,(fields->>'seconds')::float8 AS Sekunden
+        FROM workout_point WHERE {selected} AND kind='length' ORDER BY seq""",
+            "table",
+        )
+    )
     route = panel(
         "GPS-Strecke",
         f"""SELECT stamp AS time,(fields->>'latitude')::float8 AS latitude,
@@ -216,6 +300,34 @@ def generate(folder, prefix):
             "table",
         ),
     ]
+    daily["coverage"].extend(
+        [
+            panel(
+                "Quellen und Verfügbarkeit",
+                """WITH vals AS (SELECT day,key FROM ha_daily CROSS JOIN LATERAL jsonb_object_keys(metrics) key)
+            SELECT c.label AS Messwert,'sensor.garmin_'||c.metric AS Entität,c.family AS Familie,c.updating AS Aktualisierung,
+            min(v.day) AS Beginn,max(v.day) AS Ende,count(v.day) AS Tage,max(v.day)-min(v.day)+1-count(v.day) AS Tage_ohne_Wert
+            FROM metric_catalog c LEFT JOIN vals v ON c.metric=v.key WHERE v.key IS NOT NULL OR EXISTS (SELECT 1 FROM summary_snapshot u WHERE u.metric=c.metric) GROUP BY c.metric ORDER BY c.label""",
+                "table",
+            ),
+            panel(
+                "Quellfelder",
+                "SELECT family AS Quelle,path AS Feld,disposition AS Zuordnung,metric AS Messwert FROM source_field ORDER BY 1,2",
+                "table",
+            ),
+            panel(
+                "Originalquellen",
+                """SELECT family AS Quelle,min(day) AS Beginn,max(day) AS Ende,count(*) AS Datensätze
+                FROM source_record GROUP BY family UNION ALL SELECT 'FIT',NULL,NULL,count(*) FROM original_fit ORDER BY 1""",
+                "table",
+            ),
+            panel(
+                "Garmin-Abfragen",
+                "SELECT family AS Familie,result AS Ergebnis,count(*) AS Tage,max(checked) AS Letzte_Prüfung FROM family_check GROUP BY 1,2 ORDER BY 1,2",
+                "table",
+            ),
+        ]
+    )
     for page, panels in daily.items():
         variables = []
         if page == "detail":
@@ -228,6 +340,31 @@ def generate(folder, prefix):
                     "datasource": DS,
                     "query": select,
                     "definition": select,
+                    "refresh": 1,
+                }
+            ]
+        if page in ("metrics", "ecg"):
+            name, label, query = (
+                (
+                    "metric",
+                    "Messwert",
+                    "SELECT label||coalesce(' ('||unit||')','') AS __text,metric AS __value FROM metric_catalog WHERE metric IN (SELECT DISTINCT metric FROM summary_value) ORDER BY 1",
+                )
+                if page == "metrics"
+                else (
+                    "recording",
+                    "Aufzeichnung",
+                    "SELECT recorded::text AS __text,id AS __value FROM ecg_record ORDER BY recorded DESC",
+                )
+            )
+            variables = [
+                {
+                    "name": name,
+                    "label": label,
+                    "type": "query",
+                    "datasource": DS,
+                    "query": query,
+                    "definition": query,
                     "refresh": 1,
                 }
             ]
@@ -255,6 +392,13 @@ def generate(folder, prefix):
                 for key, name in PAGES.items()
                 if key != page
             ]
-            + [{"type": "link", "title": "Einrichtung", "url": prefix + "/setup"}],
+            + [
+                {
+                    "type": "link",
+                    "title": "Einrichtung",
+                    "url": prefix + "/setup",
+                    "targetBlank": True,
+                }
+            ],
         }
         (folder / f"{page}.json").write_text(json.dumps(dashboard, ensure_ascii=False))

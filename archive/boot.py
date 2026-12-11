@@ -70,6 +70,7 @@ def main():
     prefix = prefix.rstrip("/")
     RUN.mkdir(mode=0o755, exist_ok=True)
     private_dir(DATA / "tokens", "garmin")
+    private_dir(DATA / "imports", "garmin")
     private_dir(DATA / "grafana", "grafana")
     # All daemon-specific credentials are supplied only to the process which needs them.
     base = dict(

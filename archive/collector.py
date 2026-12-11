@@ -10,6 +10,9 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from importer import fit_data, import_export, sample_rows, sleep_samples
+from metrics import CLOUD_READERS
+from observations import observation_time, observe
+from remote import collect_family, family_gaps
 
 from archive import (
     ZONE,
@@ -93,6 +96,21 @@ def fetch_day(client, day, *, pause=time.sleep):
             {"overnight_hrv": (hrv.get("hrvSummary") or {}).get("lastNightAvg")},
             "cloud",
         )
+        observe(db, "respiration", breath, day, observation_time(breath, day), "cloud")
+        summary = hrv.get("hrvSummary") or {}
+        observe(
+            db,
+            "hrv_summary",
+            {
+                "weekly_average": summary.get("weeklyAvg"),
+                "last_night_average": summary.get("lastNightAvg"),
+                "last_night_5_min_high": summary.get("lastNight5MinHigh"),
+                "status": summary.get("status"),
+            },
+            day,
+            observation_time(summary, day),
+            "cloud",
+        )
         sample_rows(db, points, 1)
         battery = [(t, v) for m, t, v in points if m == "body_battery"]
         if battery:
@@ -161,15 +179,17 @@ def backfill_days(end, first, pilot_days):
 
 def attempt_export(mode, failed_signature, retry_at):
     try:
-        stat = EXPORT.stat()
+        upload = Path("/data/imports/current")
+        source = upload.resolve(strict=True) if upload.is_symlink() else EXPORT
+        stat = source.stat()
     except FileNotFoundError:
         return None, 0
     except PermissionError:
         with connect() as db:
             mark(db, "export_result", "Kein Lesezugriff auf den Exportordner")
         return None, 0
-    if EXPORT.is_file():
-        signature = f"{stat.st_size}:{stat.st_mtime_ns}:{mode}"
+    if source.is_file():
+        signature = f"v2:{stat.st_size}:{stat.st_mtime_ns}:{mode}"
         if signature == failed_signature and time.monotonic() < retry_at:
             return failed_signature, retry_at
         with connect() as db:
@@ -180,7 +200,7 @@ def attempt_export(mode, failed_signature, retry_at):
             with connect() as db:
                 mark(db, "import_status", "Import läuft")
             try:
-                import_export(EXPORT, mode)
+                import_export(source, mode)
             except (zipfile.BadZipFile, ValueError, OSError) as exc:
                 with connect() as db:
                     mark(
@@ -251,20 +271,47 @@ def run():
                 if day not in synced
                 or datetime.now(UTC) - synced[day] >= timedelta(hours=1)
             ]
-            pending.extend(day for day in backfill if day not in synced)
+            with connect() as db:
+                complete = {
+                    r[0]
+                    for r in db.execute("""SELECT d.day FROM ha_daily d JOIN export_activity_day a USING(day)
+                    WHERE d.metrics ?& ARRAY['steps_today','sleep_hours','overnight_hrv','resting_heart_rate']""")
+                }
+            pending.extend(
+                day for day in backfill if day not in synced and day not in complete
+            )
             for day in pending[:24]:
                 with connect() as db:
                     mark(db, "import_status", f"Synchronisiere {day}")
                 fetch_day(client, day)
                 time.sleep(5)
+            for day in recent:
+                for family in CLOUD_READERS:
+                    with connect() as db:
+                        fresh = db.execute(
+                            "SELECT 1 FROM family_check WHERE day=%s AND family=%s AND checked>now()-interval '1 hour'",
+                            (day, family),
+                        ).fetchone()
+                        if not fresh:
+                            collect_family(db, client, family, day)
+            gaps = []
+            if first and mode == "full":
+                with connect() as db:
+                    gaps = family_gaps(db, first, recent[-1])
+                for day, family in gaps:
+                    with connect() as db:
+                        collect_family(db, client, family, day)
+                    time.sleep(4)
             with connect() as db:
                 mark(
                     db,
                     "import_status",
-                    "Aktuell" if len(pending) <= 24 else "Historischer Import",
+                    "Aktuell"
+                    if len(pending) <= 24 and not gaps
+                    else "Historischer Import",
                 )
             delay = 60
-            time.sleep(30 if pending else 300)
+            time.sleep(30 if pending or gaps else 300)
         except Exception as err:  # noqa: BLE001 - keep the unattended sync worker running
             # Provider errors can contain account details. Only log the exception type.
             LOG.warning("Import will resume: %s", type(err).__name__)

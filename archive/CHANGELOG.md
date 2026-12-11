@@ -1,3 +1,7 @@
+# 0.2.0
+
+Adds observed watch summaries, historical field coverage, Garmin FIT profile decoding, private ECG and pool-length views. Existing entity IDs and Garmin sessions are retained.
+
 # 0.1.1
 
 Pass the import settings to the unprivileged collector at startup. HAOS can keep its options file private to root. Verify the internal summary endpoint before advertising it to Home Assistant. The existing PostgreSQL archive, checkpoints and integration entries are compatible.

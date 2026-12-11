@@ -11,8 +11,27 @@ CREATE TABLE IF NOT EXISTS checked_day(day date PRIMARY KEY, fetched timestamptz
 CREATE TABLE IF NOT EXISTS archive_status(key text PRIMARY KEY, value text NOT NULL);
 CREATE TABLE IF NOT EXISTS imported_file(digest text, member text, selection text, PRIMARY KEY(digest,member,selection));
 ALTER TABLE imported_file ADD COLUMN IF NOT EXISTS outcome text NOT NULL DEFAULT 'ok';
+CREATE TABLE IF NOT EXISTS summary_event (
+    day date NOT NULL, family text NOT NULL, source text NOT NULL, measured timestamptz NOT NULL,
+    metrics jsonb NOT NULL, PRIMARY KEY(day,family,source,measured)
+);
+CREATE TABLE IF NOT EXISTS summary_value (
+    day date NOT NULL, metric text NOT NULL, source text NOT NULL, measured timestamptz NOT NULL,
+    value jsonb NOT NULL, PRIMARY KEY(day,metric,source)
+);
+CREATE INDEX IF NOT EXISTS summary_value_latest ON summary_value(metric, day DESC, measured DESC);
+CREATE TABLE IF NOT EXISTS metric_catalog(metric text PRIMARY KEY, label text NOT NULL, unit text, family text NOT NULL, updating text NOT NULL);
+CREATE TABLE IF NOT EXISTS source_field(family text, path text, disposition text NOT NULL, metric text, PRIMARY KEY(family,path));
+CREATE TABLE IF NOT EXISTS family_check(day date, family text, checked timestamptz DEFAULT now(), result text NOT NULL, PRIMARY KEY(day,family));
+CREATE TABLE IF NOT EXISTS ecg_record(id text PRIMARY KEY, recorded timestamptz NOT NULL, document jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS ecg_original(digest text PRIMARY KEY, content bytea NOT NULL);
+CREATE OR REPLACE VIEW metric_days AS
+ SELECT DISTINCT ON (day,metric) day,metric,value,source,measured FROM summary_value
+ ORDER BY day,metric,(source='cloud') DESC,measured DESC,source;
+
+CREATE TABLE IF NOT EXISTS export_activity_day(day date PRIMARY KEY);
 CREATE OR REPLACE VIEW ha_daily AS
-WITH dates AS (SELECT day FROM day_source UNION SELECT day FROM workout UNION SELECT day FROM checked_day),
+WITH dates AS (SELECT day FROM day_source UNION SELECT day FROM workout UNION SELECT day FROM checked_day UNION SELECT day FROM summary_value),
 sport_totals AS (
     SELECT day,coalesce(sport_group,'all') AS sport,count(*) AS n,sum(seconds)/60 AS minutes,sum(meters)/1000 AS km
     FROM workout GROUP BY GROUPING SETS ((day,sport_group),(day))
@@ -25,8 +44,15 @@ sport_totals AS (
     unnest(ARRAY['all','running','cycling','walking','swimming','strength','other']) sport,
     unnest(ARRAY['workouts_','workout_minutes_','workout_km_']) prefix
 )
-SELECT dates.day,coalesce(e.metrics,'{}') || coalesce(c.metrics,'{}') ||
-    CASE WHEN checked_day.day IS NOT NULL THEN zero_totals.metrics ELSE '{}' END || coalesce(t.metrics,'{}') AS metrics
+SELECT dates.day,coalesce(e.metrics,'{}') || coalesce(x.metrics,'{}') || coalesce(c.metrics,'{}') ||
+    CASE WHEN checked_day.day IS NOT NULL OR export_activity_day.day IS NOT NULL THEN zero_totals.metrics ELSE '{}' END || coalesce(t.metrics,'{}') AS metrics
 FROM dates CROSS JOIN zero_totals LEFT JOIN day_source e ON e.day=dates.day AND e.source='export'
 LEFT JOIN day_source c ON c.day=dates.day AND c.source='cloud'
-LEFT JOIN checked_day ON checked_day.day=dates.day LEFT JOIN totals t ON t.day=dates.day;
+LEFT JOIN (SELECT day,jsonb_object_agg(metric,value) AS metrics FROM metric_days GROUP BY day) x ON x.day=dates.day
+LEFT JOIN export_activity_day ON export_activity_day.day=dates.day LEFT JOIN checked_day ON checked_day.day=dates.day LEFT JOIN totals t ON t.day=dates.day;
+CREATE TABLE IF NOT EXISTS summary_snapshot(metric text PRIMARY KEY, value jsonb NOT NULL, received timestamptz NOT NULL DEFAULT now());
+
+
+CREATE TABLE IF NOT EXISTS original_fit(digest text PRIMARY KEY, content bytea NOT NULL);
+CREATE TABLE IF NOT EXISTS source_record(digest text PRIMARY KEY, family text NOT NULL, day date, document jsonb NOT NULL);
+CREATE INDEX IF NOT EXISTS source_record_day ON source_record(family,day);

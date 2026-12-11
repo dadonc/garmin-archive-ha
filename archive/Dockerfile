@@ -6,10 +6,10 @@ WORKDIR /opt/garmin
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates build-essential
 RUN curl -fsSL --retry 3 "https://codeload.github.com/arpanghosh8453/garmin-grafana/tar.gz/${GARMIN_REV}" | tar xz --strip-components=1
 COPY --from=uv /uv /usr/local/bin/uv
-RUN uv export --frozen --no-dev --no-hashes --no-emit-project -o /tmp/pins.txt && uv venv && uv pip install --constraint /tmp/pins.txt garminconnect fitparse "psycopg[binary]"
+RUN uv export --frozen --no-dev --no-hashes --no-emit-project -o /tmp/pins.txt && uv venv && uv pip install --constraint /tmp/pins.txt garminconnect garmin-fit-sdk==21.223.0 "psycopg[binary]"
 
 FROM python:3.13-slim-bookworm
-ARG APP_VERSION=0.1.1
+ARG APP_VERSION=0.2.0
 LABEL io.hass.type="app" io.hass.arch="aarch64" io.hass.version="${APP_VERSION}" org.opencontainers.image.source="https://github.com/dadonc/garmin-archive-ha"
 WORKDIR /opt/archive
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15 nginx-light ca-certificates && rm -rf /var/lib/apt/lists/* && useradd --system --create-home garmin && useradd --system --create-home grafana

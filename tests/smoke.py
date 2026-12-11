@@ -43,6 +43,16 @@ def run():
         b"{}",
     )
     setup = request("8099/setup", OWNER).decode()
+    denied("8098/upload", {}, 404, b"private")
+    denied(
+        "8099/upload",
+        {"X-Remote-User-Id": "00000000000000000000000000000002"},
+        403,
+        b"private",
+    )
+    denied("8099/upload", OWNER, 403, b"private")
+    nonce = re.search(r'name=nonce value="([^"]+)"', setup)[1]
+    denied("8099/upload", {**OWNER, "X-Garmin-Nonce": nonce}, 400, b"invalid")
     key = unescape(re.search(r"<code>([^<]+)</code>", setup)[1])
     headers = {"Authorization": "Bearer " + key}
     for _ in range(60):
@@ -57,11 +67,32 @@ def run():
         and now["sleep_hours"] == 7
         and now["resting_heart_rate"] == 55
     )
-    assert b"latitude" not in request("8098/v1/history", headers)
+    current = json.loads(request("8098/v1/current", headers))
+    assert (
+        current["latest"]["vo2max_running"] == 45
+        and current["observed"]["vo2max_running"] < current["day"]
+    )
+    assert now["training_readiness"] == 75 and now["health_skin_temp"] == -0.4
+    for route in ("8098/v1/history", "8098/v1/current"):
+        body = request(route, headers)
+        assert all(
+            secret not in body
+            for secret in (
+                b"latitude",
+                b"rhythmClassification",
+                b"SYNTHETIC_ONLY",
+                b'"samples"',
+            )
+        )
+    denied(
+        "8099/api/dashboards/uid/garmin-ecg",
+        {"X-Remote-User-Id": "00000000000000000000000000000002"},
+        403,
+    )
     for _ in range(60):
         try:
             dashboards = json.loads(request("8099/api/search", OWNER))
-            if len([d for d in dashboards if d.get("type") == "dash-db"]) == 6:
+            if len([d for d in dashboards if d.get("type") == "dash-db"]) == 8:
                 break
         except HTTPError as e:
             if e.code not in (502, 503):
@@ -69,14 +100,28 @@ def run():
         time.sleep(1)
     else:
         raise AssertionError("Grafana dashboards missing")
-    for d in ("overview", "sleep", "heart", "training", "detail", "coverage"):
+    for d in (
+        "overview",
+        "sleep",
+        "heart",
+        "training",
+        "detail",
+        "coverage",
+        "metrics",
+        "ecg",
+    ):
         board = json.loads(request("8099/api/dashboards/uid/garmin-" + d, OWNER))[
             "dashboard"
         ]
         assert board["panels"]
         for p in board["panels"]:
             target = p["targets"][0]
-            target["rawSql"] = target["rawSql"].replace("${activity:sqlstring}", "'1'")
+            target["rawSql"] = (
+                target["rawSql"]
+                .replace("${activity:sqlstring}", "'1'")
+                .replace("${metric:sqlstring}", "'steps_today'")
+                .replace("${recording:sqlstring}", "'synthetic'")
+            )
             body = {"from": "1577836800000", "to": "1893456000000", "queries": [target]}
             out = json.loads(
                 request(
@@ -92,7 +137,7 @@ def run():
             if p["title"] == "GPS-Strecke":
                 assert len(result["frames"][0]["data"]["values"][0]) == 3
     print(
-        "Verified six Grafana dashboards and all panel SQL, native summary API, historical steps, FIT route, and owner-only ingress."
+        "Verified eight Grafana dashboards and all panel SQL, native summary API, historical steps, FIT route, and owner-only ingress."
     )
 
 

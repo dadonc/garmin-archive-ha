@@ -6,14 +6,27 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 
-from .metrics import DOMAIN, METRICS
+from .metrics import DOMAIN, LEGACY, METRICS, OCCASIONAL
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities(
-        ArchiveSensor(entry.runtime_data, key)
-        for key in (*METRICS, "last_sync", "import_status")
-    )
+    coordinator = entry.runtime_data
+    added = set()
+
+    @callback
+    def discover():
+        keys = (
+            LEGACY
+            | {"last_sync", "import_status"}
+            | (METRICS.keys() & coordinator.data.get("observed", {}).keys())
+        )
+        new = sorted(keys - added)
+        if new:
+            added.update(new)
+            async_add_entities(ArchiveSensor(coordinator, key) for key in new)
+
+    discover()
+    entry.async_on_unload(coordinator.async_add_listener(discover))
 
 
 class ArchiveSensor(SensorEntity):
@@ -52,6 +65,14 @@ class ArchiveSensor(SensorEntity):
         data = self.coordinator.data
         if self.key in METRICS:
             self._attr_native_value = data["metrics"].get(self.key)
+            if self.key in OCCASIONAL:
+                self._attr_native_value = data.get("latest", {}).get(
+                    self.key, self._attr_native_value
+                )
+                measured = data.get("observed", {}).get(self.key)
+                self._attr_extra_state_attributes = (
+                    {"measurement_date": measured} if measured else {}
+                )
             return
         value = data["status"].get(self.key)
         self._attr_native_value = (

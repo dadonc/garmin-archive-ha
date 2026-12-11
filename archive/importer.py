@@ -6,10 +6,19 @@ import shutil
 import tempfile
 import zipfile
 from collections import Counter
-from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
 
-from fitparse import FitFile, FitParseError
+from fit_records import SAMPLES, STAGE, SUMMARY, FitFile, audit_fit, detail_fields
+from fit_records import FitDecodeError as FitParseError
+from observations import (
+    flush_audit,
+    kind_of,
+    local_day,
+    observation_time,
+    observe,
+    scalar_paths,
+    timestamp,
+)
 from psycopg.types.json import Jsonb
 
 from archive import (
@@ -45,16 +54,7 @@ def members(zipped, prefix="", depth=0, fits=False):
 
 
 def json_kind(path):
-    name = Path(path).name.lower()
-    if name.endswith("summarizedactivities.json"):
-        return "activity"
-    if "udsfile" in name:
-        return "daily"
-    if name.endswith("sleepdata.json"):
-        return "sleep"
-    if "hrv" in name:
-        return "hrv"
-    return None
+    return kind_of(path)
 
 
 def records(src, kind):
@@ -66,7 +66,7 @@ def records(src, kind):
             continue
         if kind == "activity":
             yield from row.get("summarizedActivitiesExport", [])
-        elif row.get("calendarDate"):
+        else:
             yield row
 
 
@@ -82,6 +82,7 @@ def inventory(path):
     dates = set()
     longest = None
     local_days = {}
+    extra = set()
     with zipfile.ZipFile(path) as archive:
         for name, src in members(archive):
             kind = json_kind(name)
@@ -92,15 +93,24 @@ def inventory(path):
                     day = (
                         activity_day(row)
                         if kind == "activity"
-                        else date.fromisoformat(row["calendarDate"])
+                        else local_day(row, kind)
                     )
+                    if day is None:
+                        continue
                     dates.add(day)
+                    if kind == "ecg" or (
+                        kind == "activity"
+                        and sport_group(str(row.get("activityType"))) == "swimming"
+                    ):
+                        extra.add(day)
                     counts[kind] += 1
                     if kind == "activity":
                         local_days[instant(row["startTimeGmt"])] = day
             except (ValueError, KeyError, TypeError):
                 counts["unreadable_json"] += 1
-        for _, src in members(archive, fits=True):
+        for name, src in members(archive, fits=True):
+            if "ecg" in name.lower():
+                continue
             counts["fit_files"] += 1
             try:
                 fit = FitFile(src)
@@ -134,7 +144,7 @@ def inventory(path):
         selected = {d for d in dates if d.strftime("%Y-%m") in months}
     if longest:
         selected.add(longest[1])
-    return dates, selected, counts
+    return dates, selected | extra, counts
 
 
 def sleep_samples(record):
@@ -154,12 +164,22 @@ def sample_rows(db, rows, priority):
                 (metric, stamp, value, priority)
                 for metric, stamp, value in rows
                 if number(value)
+                or (metric.startswith("skin_temp") and isinstance(value, (float, int)))
             ),
         )
 
 
-def fit_data(db, file, selected=None, activity_id=None, source_day=None):
+def fit_data(db, file, selected=None, activity_id=None, source_day=None, audit=None):
     fit = FitFile(file)
+
+    def preserve():
+        db.execute(
+            "INSERT INTO original_fit VALUES (%s,%s) ON CONFLICT DO NOTHING",
+            (hashlib.sha256(fit.content).hexdigest(), fit.content),
+        )
+
+    if audit is not None:
+        audit_fit(audit, fit)
     sessions = [m.get_values() for m in fit.get_messages("session")]
     if sessions:
         first = sessions[0]
@@ -191,6 +211,7 @@ def fit_data(db, file, selected=None, activity_id=None, source_day=None):
         day = source_day or (match[0][1] if match else start.astimezone(ZONE).date())
         if selected is not None and day not in selected:
             return False
+        preserve()
         wid = workout(
             db,
             activity_id or (match[0][0] if match else None),
@@ -201,22 +222,11 @@ def fit_data(db, file, selected=None, activity_id=None, source_day=None):
             meters,
             "fit",
         )
-        mapping = {
-            "heart_rate": "hr",
-            "enhanced_speed": "speed",
-            "speed": "speed",
-            "cadence": "cadence",
-            "power": "power",
-            "enhanced_altitude": "altitude",
-            "altitude": "altitude",
-            "distance": "distance",
-            "total_distance": "distance",
-            "total_timer_time": "seconds",
-            "avg_heart_rate": "hr",
-            "position_lat": "latitude",
-            "position_long": "longitude",
-        }
-        for kind in ("record", "lap"):
+        for session in sessions:
+            observe(
+                db, "session_" + sport_group(sport), session, day, start, "fit", audit
+            )
+        for kind in ("record", "lap", "length", "split", "split_summary"):
             points = []
             occurrences = Counter()
             for seq, msg in enumerate(fit.get_messages(kind)):
@@ -224,13 +234,7 @@ def fit_data(db, file, selected=None, activity_id=None, source_day=None):
                 stamp = values.get(
                     "start_time" if kind == "lap" else "timestamp"
                 ) or values.get("timestamp")
-                fields = {}
-                for key, dest in mapping.items():
-                    value = values.get(key)
-                    if isinstance(value, (int, float)) and dest not in fields:
-                        fields[dest] = (
-                            value * 180 / 2**31 if key.startswith("position") else value
-                        )
+                fields = detail_fields(values)
                 if stamp and fields:
                     if kind == "record":
                         seq = occurrences[stamp]
@@ -244,6 +248,7 @@ def fit_data(db, file, selected=None, activity_id=None, source_day=None):
                 )
         return True
     anchor = None
+    matched = selected is None
     rows = []
     for msg in fit.get_messages():
         data = msg.get_values()
@@ -260,49 +265,94 @@ def fit_data(db, file, selected=None, activity_id=None, source_day=None):
             continue
         if selected is not None and anchor.astimezone(ZONE).date() not in selected:
             continue
-        for key, metric in (
-            ("heart_rate", "heart_rate"),
-            ("stress_level_value", "stress"),
-            ("body_battery_level", "body_battery"),
-        ):
-            if number(data.get(key)):
-                rows.append((metric, anchor, data[key]))
-    sample_rows(db, rows, 0)
-    return bool(rows)
-
-
-def import_json(db, src, kind, selected):
-    for row in records(src, kind):
-        day = (
-            activity_day(row)
-            if kind == "activity"
-            else date.fromisoformat(row["calendarDate"])
-        )
-        if selected is not None and day not in selected:
-            continue
-        if kind == "daily":
-            wellness(db, row, "export")
-        elif kind == "sleep":
-            sleep(db, row, "export")
-            sample_rows(db, sleep_samples(row), 0)
-        elif kind == "hrv":
-            daily(
-                db,
-                day,
-                {"overnight_hrv": row.get("lastNightAvg")},
-                "export",
+        matched = True
+        family = SUMMARY.get(msg.name)
+        if family:
+            observe(
+                db, family, data, anchor.astimezone(ZONE).date(), anchor, "fit", audit
             )
+        for key, metric in SAMPLES.get(msg.name, {}).items():
+            value = data.get(key)
+            if metric == "sleep_stage" and isinstance(value, str):
+                value = STAGE.get(value)
+            if number(value) or (
+                metric.startswith("skin_temp") and isinstance(value, (float, int))
+            ):
+                rows.append((metric, anchor, value))
+    sample_rows(db, rows, 0)
+    if matched:
+        preserve()
+    return matched
+
+
+def import_json(db, src, kind, selected, audit):
+    for row in records(src, kind):
+        day = activity_day(row) if kind == "activity" else local_day(row, kind)
+        if day is not None and selected is not None and day not in selected:
+            continue
+        if (
+            not (kind == "sleep" and day is None and set(row) <= {"retro"})
+            and kind != "ecg"
+        ):
+            payload = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+            db.execute(
+                "INSERT INTO source_record VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                (
+                    hashlib.sha256(kind.encode() + b"\0" + payload).hexdigest(),
+                    kind,
+                    day,
+                    Jsonb(row),
+                ),
+            )
+        if day is None and kind in (
+            "hr_zones",
+            "power_zones",
+            "biometrics",
+            "bio_profile",
+        ):
+            observe(db, kind, row, None, None, "export", audit)
+            continue
+        if day is None:
+            for path, _ in scalar_paths(row):
+                audit.setdefault(
+                    (kind, path),
+                    (
+                        "Metadaten" if path == "retro" else "Privater Quelldatensatz",
+                        None,
+                    ),
+                )
+            continue
+        if kind == "ecg":
+            summary = row["summary"]
+            db.execute(
+                """INSERT INTO ecg_record VALUES (%s,%s,%s) ON CONFLICT(id) DO UPDATE SET document=excluded.document
+                WHERE ecg_record.document IS DISTINCT FROM excluded.document""",
+                (summary["detailId"], timestamp(summary["startTime"]), Jsonb(row)),
+            )
+            for path, _ in scalar_paths(row):
+                audit[(kind, path)] = ("Privates EKG", None)
+        elif kind == "daily":
+            wellness(db, row, "export", audit)
+        elif kind == "sleep":
+            sleep(db, row, "export", audit)
+            sample_rows(db, sleep_samples(row), 0)
         elif kind == "activity":
             workout(
                 db,
                 row.get("activityId"),
                 row["startTimeGmt"],
                 day,
-                row.get("activityType") or "other",
+                row.get("activityType", "other"),
                 row["duration"] / 1000 if number(row.get("duration")) else None,
                 row["distance"] / 100 if number(row.get("distance")) else None,
                 "export",
             )
+            for path, _ in scalar_paths(row):
+                audit[(kind, path)] = ("Privater Aktivitätsbericht", None)
+        elif kind == "hrv":
+            daily(db, day, {"overnight_hrv": row.get("lastNightAvg")}, "export")
+        else:
+            observe(db, kind, row, day, observation_time(row, day), "export", audit)
 
 
 def import_export(path, mode):
@@ -325,34 +375,68 @@ def import_export(path, mode):
                 }
             ),
         )
-    for fits in (False, True):
-        with zipfile.ZipFile(path) as zipped:
+    selection = mode + ":2"
+    seen = {}
+    with connect() as db, zipfile.ZipFile(path) as zipped:
+        done = {
+            r[0]
+            for r in db.execute(
+                "SELECT member FROM imported_file WHERE digest=%s AND selection=%s",
+                (digest, selection),
+            )
+        }
+        db.commit()
+        for fits in (False, True):
             for name, src in members(zipped, fits=fits):
-                kind = json_kind(name) if not fits else "fit"
-                if not kind:
+                kind = "fit" if fits else json_kind(name)
+                if not kind or name in done:
                     continue
-                with connect() as db:
-                    args = (digest, name, mode)
-                    if db.execute(
-                        "SELECT 1 FROM imported_file WHERE digest=%s AND member=%s AND selection=%s",
-                        args,
-                    ).fetchone():
-                        continue
-                    outcome = "ok"
-                    try:
-                        with db.transaction():
-                            if fits:
-                                if not fit_data(db, src, selected):
-                                    outcome = "outside selection or unsupported"
-                            else:
-                                import_json(db, src, kind, selected)
-                    except (FitParseError, ValueError, KeyError, TypeError) as err:
-                        outcome = "unreadable " + type(err).__name__
-                    db.execute(
-                        "INSERT INTO imported_file(digest,member,selection,outcome) VALUES(%s,%s,%s,%s)",
-                        (*args, outcome),
-                    )
+                outcome = "ok"
+                audit = {}
+                try:
+                    with db.transaction():
+                        if fits and "ecg" in name.lower():
+                            content = src.read()
+                            db.execute(
+                                "INSERT INTO ecg_original VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                                (hashlib.sha256(content).hexdigest(), content),
+                            )
+                        elif fits:
+                            if not fit_data(db, src, selected, audit=audit):
+                                outcome = "outside pilot or missing timestamp"
+                        else:
+                            import_json(db, src, kind, selected, audit)
+                        flush_audit(
+                            db, {k: v for k, v in audit.items() if seen.get(k) != v}
+                        )
+                        db.execute(
+                            "INSERT INTO imported_file VALUES (%s,%s,%s,%s)",
+                            (digest, name, selection, outcome),
+                        )
+                    seen.update(audit)
+                except (FitParseError, ValueError, KeyError, TypeError) as err:
+                    with db.transaction():
+                        db.execute(
+                            "INSERT INTO imported_file VALUES (%s,%s,%s,%s)",
+                            (
+                                digest,
+                                name,
+                                selection,
+                                "unreadable " + type(err).__name__,
+                            ),
+                        )
     with connect() as db:
+        if (
+            mode == "full"
+            and counts["activity"]
+            and not db.execute(
+                "SELECT 1 FROM imported_file WHERE digest=%s AND selection=%s AND member ILIKE %s AND outcome!='ok'",
+                (digest, selection, "%summarizedactivities.json"),
+            ).fetchone()
+        ):
+            db.execute(
+                "INSERT INTO export_activity_day SELECT DISTINCT day FROM day_source WHERE source='export' ON CONFLICT DO NOTHING"
+            )
         mark(
             db,
             "export_result",
@@ -360,7 +444,7 @@ def import_export(path, mode):
                 dict(
                     db.execute(
                         "SELECT outcome,count(*) FROM imported_file WHERE digest=%s AND selection=%s GROUP BY outcome",
-                        (digest, mode),
+                        (digest, selection),
                     )
                 )
             ),

@@ -76,6 +76,12 @@ def generate(path):
                     "dailyStepGoal": 6000,
                     "totalDistanceMeters": 3500,
                     "activeSeconds": 1800,
+                    "activeKilocalories": 90,
+                    "bodyBattery": {
+                        "bodyBatteryStatList": [
+                            {"bodyBatteryStatType": "LOWEST", "statsValue": 31}
+                        ]
+                    },
                     "averageStressLevel": 30,
                     "restingHeartRate": 55,
                     "bodyBatteryHighestValue": 82,
@@ -110,6 +116,56 @@ def generate(path):
                             "duration": 600000,
                         }
                     ]
+                }
+            ],
+        )
+        add(
+            "DI-Connect-Metrics/MetricsMaxMetData.json",
+            [
+                {
+                    "calendarDate": int(dates[0].timestamp() * 1000),
+                    "sport": "RUNNING",
+                    "vo2MaxValue": 45,
+                }
+            ],
+        )
+        add(
+            "DI-Connect-Metrics/TrainingReadinessDTO.json",
+            [
+                {
+                    "calendarDate": str(t.date()),
+                    "timestamp": (t + timedelta(hours=h)).isoformat(),
+                    "score": v,
+                }
+                for h, v in [(2, 75), (0, 65)]
+                for t in dates
+            ],
+        )
+        add(
+            "DI-Connect-Wellness/healthStatusData.json",
+            [
+                {
+                    "calendarDate": str(t.date()),
+                    "metrics": [{"type": "SKIN_TEMP_C", "value": -0.4}],
+                }
+                for t in dates
+            ],
+        )
+        add(
+            "DI-Connect-Health-ECG/Health_Uploaded_ECG_Details.json",
+            [
+                {
+                    "summary": {
+                        "detailId": "synthetic",
+                        "startTime": int(dates[1].timestamp() * 1000),
+                        "startTimeLocal": dates[1].isoformat(),
+                        "rhythmClassification": "SYNTHETIC_ONLY",
+                    },
+                    "reading": {
+                        "sampleRate": 2,
+                        "durationInSeconds": 2,
+                        "samples": [0, 1, -1, 0],
+                    },
                 }
             ],
         )

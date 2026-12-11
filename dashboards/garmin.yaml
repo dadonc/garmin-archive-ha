@@ -394,6 +394,69 @@ views:
             name: Trainingsdauer · Krafttraining
           - entity: garmin_archive:workout_minutes_other
             name: Trainingsdauer · Sonstige
+  - title: Gesundheit
+    path: gesundheit
+    icon: mdi:heart-circle
+    cards:
+      - type: statistics-graph
+        title: Nächtliche Sauerstoffsättigung
+        period: day
+        days_to_show: 30
+        stat_types: [mean]
+        entities:
+          - garmin_archive:sleep_spo2
+          - garmin_archive:sleep_spo2_min
+      - type: statistics-graph
+        title: Zeit in den Schlafstadien
+        period: day
+        days_to_show: 30
+        stat_types: [mean]
+        entities:
+          - garmin_archive:sleep_deep
+          - garmin_archive:sleep_light
+          - garmin_archive:sleep_rem
+          - garmin_archive:sleep_awake
+      - type: statistics-graph
+        title: Abweichung der Hauttemperatur
+        period: day
+        days_to_show: 30
+        stat_types: [mean]
+        entities:
+          - garmin_archive:skin_temp_delta
+          - garmin_archive:skin_temp_delta_week
+      - type: statistics-graph
+        title: Atemfrequenz im Schlaf
+        period: day
+        days_to_show: 30
+        stat_types: [mean]
+        entities:
+          - garmin_archive:sleep_respiration
+  - title: Trainingszustand
+    path: trainingszustand
+    icon: mdi:run-fast
+    cards:
+      - type: entities
+        entities:
+          - sensor.garmin_training_readiness
+          - sensor.garmin_vo2max_running
+          - sensor.garmin_endurance_score
+          - sensor.garmin_hill_score
+      - type: statistics-graph
+        title: Trainingsbelastung
+        period: day
+        days_to_show: 90
+        stat_types: [mean]
+        entities:
+          - garmin_archive:training_load_acute
+          - garmin_archive:training_load_chronic
+      - type: statistics-graph
+        title: Laufzeitprognosen
+        period: day
+        days_to_show: 90
+        stat_types: [mean]
+        entities:
+          - garmin_archive:race_prediction_5k
+          - garmin_archive:race_prediction_10k
   - title: Datenabdeckung
     path: daten
     icon: mdi:calendar-check
