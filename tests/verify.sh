@@ -52,7 +52,14 @@ for _ in {1..120}; do
 done
 "${compose[@]}" cp "$root/tests/smoke.py" supervisor:/tmp/smoke.py
 "${compose[@]}" exec -T supervisor python /tmp/smoke.py
-docker run --rm --network "${project}_pilot" --entrypoint python -v "$root/tests:/test:ro" -v "$root/custom_components/garmin_archive:/component:ro" -v "$work/data/summary.key:/test-key:ro" ghcr.io/home-assistant/raspberrypi4-64-homeassistant:2026.11.3 /test/ha_pilot.py /component /test-key
+minimum=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["homeassistant"])' "$root/hacs.json")
+for version in "$minimum" 2026.11.3 2026.12.2; do
+  echo "Testing Home Assistant Core $version"
+  docker run --rm --network "${project}_pilot" --entrypoint python \
+    -v "$root/tests:/test:ro" -v "$root/custom_components/garmin_archive:/component:ro" \
+    -v "$work/data/summary.key:/test-key:ro" \
+    "ghcr.io/home-assistant/raspberrypi4-64-homeassistant:$version" /test/ha_pilot.py /component /test-key
+done
 "${compose[@]}" cp "$root/tests/reconcile.py" archive:/opt/archive/test_reconcile.py
 "${compose[@]}" exec -T archive python /opt/archive/test_reconcile.py
 "${compose[@]}" exec -T -u postgres archive pg_dump -Fc garmin > archive.dump
