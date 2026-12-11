@@ -1,3 +1,7 @@
+# 0.2.5
+
+Open Grafana workout details at the recorded start and end times. The activity table now preserves the exact time range in its links.
+
 # 0.2.4
 
 Recover sleep duration when Garmin omits REM and the recorded stages, awake time and unmeasurable time account for the entire sleep window. Existing archives update directly from stored nights and keep their FIT import checkpoints.

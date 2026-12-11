@@ -180,7 +180,10 @@ def generate(folder, prefix):
         )
     activity = panel(
         "Aktivitäten",
-        "SELECT id,started AS Start,sport AS Sport,meters/1000 AS km,seconds/60 AS Minuten, (extract(epoch from started)*1000)::bigint AS von,(extract(epoch from started+coalesce(seconds,86400)*interval '1 second')*1000)::bigint AS bis FROM workout WHERE $__timeFilter(started) ORDER BY started DESC",
+        """SELECT id,started AS Start,sport AS Sport,meters/1000 AS km,seconds/60 AS Minuten,
+        (extract(epoch from started)*1000)::bigint::text AS von,
+        (extract(epoch from started+coalesce(seconds,86400)*interval '1 second')*1000)::bigint::text AS bis
+        FROM workout WHERE $__timeFilter(started) ORDER BY started DESC""",
         "table",
     )
     activity["fieldConfig"]["overrides"] = [

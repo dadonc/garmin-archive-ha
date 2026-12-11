@@ -144,6 +144,16 @@ def run():
                 assert "Best 1km Run" in result["frames"][0]["data"]["values"][1]
             if p["title"] == "GPS-Strecke":
                 assert len(result["frames"][0]["data"]["values"][0]) == 3
+            if p["title"] == "Aktivitäten":
+                # Grafana formats numeric data-link fields at display precision.
+                # Text keeps the exact millisecond timestamps in the generated URL.
+                _, starts, _, _, minutes, lower, upper = result["frames"][0]["data"][
+                    "values"
+                ]
+                assert lower == [str(t) for t in starts]
+                assert upper == [
+                    str(round(t + m * 60000)) for t, m in zip(starts, minutes)
+                ]
     print(
         "Verified eight Grafana dashboards and all panel SQL, native summary API, historical steps, FIT route, and owner-only ingress."
     )
