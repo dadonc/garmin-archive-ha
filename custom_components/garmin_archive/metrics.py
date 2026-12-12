@@ -96,6 +96,7 @@ group(
             "Hohe Intensitätsminuten",
             "min",
         ),
+        ("floorsAscended", "floors", "Etagen", "Etagen"),
         ("floorsAscendedInMeters", "ascent_m", "Aufstieg", "m"),
         ("floorsDescendedInMeters", "descent_m", "Abstieg", "m"),
     ],

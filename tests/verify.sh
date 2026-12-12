@@ -70,7 +70,7 @@ minimum=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["home
 for version in "$minimum" 2026.11.3 2026.12.2; do
   echo "Testing Home Assistant Core $version"
   docker run --rm --network "${project}_pilot" --entrypoint python \
-    -v "$root/tests:/test:ro" -v "$root/custom_components/garmin_archive:/component:ro" \
+    -v "$root/dashboards:/dashboards:ro" -v "$root/tests:/test:ro" -v "$root/custom_components/garmin_archive:/component:ro" \
     -v "$work/data/summary.key:/test-key:ro" \
     "ghcr.io/home-assistant/raspberrypi4-64-homeassistant:$version" /test/ha_pilot.py /component /test-key
 done
@@ -88,6 +88,9 @@ content="select jsonb_agg(to_jsonb(snapshot) order by source, val::text) from (
   union all select 'sample', to_jsonb(s) from sample s
   union all select 'event', to_jsonb(e) from summary_event e
   union all select 'value', to_jsonb(v) from summary_value v
+  union all select 'history', to_jsonb(h) from history_day h
+  union all select 'queue', to_jsonb(q) from workout_download q
+  union all select 'window', to_jsonb(w) from sleep_window w
   union all select 'stress', to_jsonb(s) from stress_day s
   union all select 'ecg', to_jsonb(r) from ecg_record r
   union all select 'checkpoint', to_jsonb(i) from imported_file i

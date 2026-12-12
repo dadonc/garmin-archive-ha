@@ -7,7 +7,6 @@ import json
 import os
 import queue
 import secrets
-import shutil
 import tempfile
 import threading
 import zipfile
@@ -18,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from garminconnect import Garmin
 from metrics import METRICS, OCCASIONAL
+from publication import budget, diagnostics, history
 
 from archive import ZONE, connect, projection
 
@@ -92,6 +92,10 @@ class Handler(BaseHTTPRequestHandler):
         with connect() as db:
             today = datetime.now(ZONE).date()
             if path.path == "/v1/history":
+                params = parse_qs(path.query, keep_blank_values=True)
+                if "cursor" in params:
+                    result = history(db, params["cursor"][0])
+                    return self.send(result) if result else self.send_error(503)
                 return self.send(
                     {
                         "days": projection(
@@ -118,16 +122,26 @@ class Handler(BaseHTTPRequestHandler):
                     if key in OCCASIONAL and key not in observed:
                         observed[key] = None
                         latest[key] = value
-                status = dict(
-                    db.execute(
-                        "SELECT key,value FROM archive_status WHERE key IN ('last_sync','import_status')"
-                    )
-                )
+                status = diagnostics(db, today)
+                night = db.execute(
+                    """SELECT day, metrics->'sleep_hours',metrics->'sleep_score', extract(epoch FROM started)::float8,extract(epoch FROM ended)::float8
+                        FROM ha_daily LEFT JOIN sleep_window USING(day) WHERE day<=%s AND metrics?'sleep_hours' ORDER BY day DESC LIMIT 1""",
+                    (today,),
+                ).fetchone()
                 return self.send(
                     {
                         "day": str(today),
                         "metrics": rows[0]["metrics"] if rows else {},
                         "status": status,
+                        "night": dict(
+                            zip(
+                                ("day", "hours", "score", "start", "end"),
+                                (str(night[0]), *night[1:]),
+                                strict=True,
+                            )
+                        )
+                        if night
+                        else {},
                         "observed": observed,
                         "latest": latest,
                     }
@@ -149,7 +163,8 @@ class Handler(BaseHTTPRequestHandler):
         if not upload_lock.acquire(blocking=False):
             return self.send_error(409)
         try:
-            if size + 256 * 1024**2 > shutil.disk_usage(directory).free:
+            free, reserve = budget()
+            if size + reserve + 256 * 1024**2 > free:
                 return self.send_error(507)
             with tempfile.NamedTemporaryFile(dir=directory) as tmp:
                 digest = hashlib.sha256()

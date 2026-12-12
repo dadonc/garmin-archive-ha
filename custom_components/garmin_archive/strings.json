@@ -19,5 +19,19 @@
     "abort": {
       "already_configured": "The archive is already configured."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Publication",
+        "description": "Limits new HA sensor values and statistics. Past records remain. Leave the bedroom list empty to detect suitable bedroom sensors in the personal profile.",
+        "data": {
+          "profile": "Profile",
+          "exclude": "Excluded measurements",
+          "environment": "Compare bedroom conditions",
+          "bedroom": "Bedroom sensors and lights"
+        }
+      }
+    }
   }
 }

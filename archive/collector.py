@@ -11,12 +11,19 @@ from pathlib import Path
 
 from battery_windows import publish_boundaries
 from cloud_fields import sleep_record
-from connect_sources import sync_sources
+from connect_sources import http_status, sync_sources
 from field_checks import EXTRA, plan_checks, run_checks, supplements
+from garminconnect import (
+    GarminConnectAuthenticationError,
+    GarminConnectTooManyRequestsError,
+)
 from importer import fit_data, import_export, sample_rows, sleep_samples
 from metrics import CLOUD_READERS
+from monitoring import repair_monitoring
 from observations import api_seen, observation_time, observe
+from publication import budget, prune_uploads, publish
 from remote import collect_family, family_gaps
+from schedule import Cycle, cadence
 from stress_sync import sync_stress
 
 from archive import (
@@ -128,6 +135,7 @@ def fetch_day(client, day, *, pause=time.sleep):
         battery = [(t, v) for m, t, v in points if m == "body_battery"]
         if battery:
             daily(db, day, {"body_battery": max(battery)[1]}, "cloud")
+        seen = []
         for a in activities:
             uid = a.get("activityId")
             local_day = date.fromisoformat((a.get("startTimeLocal") or stamp)[:10])
@@ -141,50 +149,52 @@ def fetch_day(client, day, *, pause=time.sleep):
                 a.get("distance"),
                 "cloud",
             )
-            if (
-                uid is None
-                or a.get("manualActivity")
-                or db.execute(
-                    "SELECT 1 FROM cloud_original WHERE workout_id=%s", (wid,)
-                ).fetchone()
-            ):
-                continue
-            try:
-                pause(1)
-                payload = client.download_activity(
-                    uid, dl_fmt=client.ActivityDownloadFormat.ORIGINAL
+            seen.append(wid)
+            if uid is not None and not a.get("manualActivity"):
+                db.execute(
+                    """INSERT INTO workout_download(workout_id)
+                    SELECT %s::bigint WHERE NOT EXISTS(SELECT FROM cloud_original WHERE workout_id=%s)
+                    ON CONFLICT DO NOTHING""",
+                    (wid, wid),
                 )
-            except Exception as err:
-                response = getattr(err, "response", None)
-                if getattr(response, "status_code", None) in (404, 410):
-                    continue
-                raise
-            if payload:
-                with zipfile.ZipFile(io.BytesIO(payload)) as activity:
-                    filename = next(
-                        (f for f in activity.namelist() if f.lower().endswith(".fit")),
-                        None,
-                    )
-                    if filename:
-                        imported = fit_data(
-                            db,
-                            io.BytesIO(activity.read(filename)),
-                            activity_id=str(uid),
-                            source_day=local_day,
-                            api_fit=True,
-                        )
-                        if not imported:
-                            continue
-                        api_seen(db, ["private:workout_fit"])
-                        db.execute(
-                            "INSERT INTO cloud_original VALUES(%s) ON CONFLICT DO NOTHING",
-                            (wid,),
-                        )
+            elif a.get("manualActivity"):
+                db.execute("DELETE FROM workout_download WHERE workout_id=%s", (wid,))
+        # Only a complete listing can retire previously cloud-confirmed activities.
+        # Retain all originals, require a second observation and allow reactivation.
+        if len(activities) < 100 and all(
+            a.get("activityId") is not None for a in activities
+        ):
+            db.execute(
+                """UPDATE workout SET missing_since=coalesce(missing_since,now()),
+                    active=missing_since IS NULL OR missing_since>now()-interval '1 hour'
+                    WHERE day=%s AND active AND priority=2 AND garmin_id IS NOT NULL AND NOT(id=ANY(%s::bigint[]))""",
+                (day, seen),
+            )
+            db.execute(
+                "DELETE FROM workout_download USING workout WHERE workout_id=id AND NOT active"
+            )
         db.execute(
             """INSERT INTO checked_day VALUES(%s,now()) ON CONFLICT(day) DO UPDATE SET fetched=now()""",
             (day,),
         )
-        mark(db, "last_sync", datetime.now(UTC).isoformat())
+        now = datetime.now(UTC)
+        mark(db, "last_connection", now.isoformat())
+        if (
+            day == now.astimezone(ZONE).date()
+            and stats.get("includesWellnessData", True)
+            and any(
+                number(stats.get(field))
+                for field in (
+                    "totalSteps",
+                    "restingHeartRate",
+                    "totalDistanceMeters",
+                    "bodyBatteryMostRecentValue",
+                )
+            )
+            and (stats.get("calendarDate") or stamp) == stamp
+        ):
+            mark(db, "last_sync", now.isoformat())
+            mark(db, "last_daily", now.isoformat())
     return {("get_stats", stamp): stats, ("get_sleep_data", stamp): nights}
 
 
@@ -215,6 +225,11 @@ def attempt_export(mode, failed_signature, retry_at):
                 "SELECT value FROM archive_status WHERE key='export_signature'"
             ).fetchone()
         if not done or done[0] != signature:
+            free, reserve = budget()
+            if free - reserve < max(stat.st_size, 256 * 1024**2):
+                with connect() as db:
+                    mark(db, "export_result", "Import pausiert · Speicherreserve")
+                return signature, time.monotonic() + 3600
             with connect() as db:
                 mark(db, "import_status", "Import läuft")
             try:
@@ -229,7 +244,254 @@ def attempt_export(mode, failed_signature, retry_at):
                 return signature, time.monotonic() + 3600
             with connect() as db:
                 mark(db, "export_signature", signature)
+        if upload.is_symlink() and upload.resolve() == source:
+            with connect() as db:
+                result = db.execute(
+                    "SELECT value FROM archive_status WHERE key='export_result'"
+                ).fetchone()
+            if (
+                result
+                and result[0].startswith("{")
+                and not any(
+                    k.startswith("unreadable") and v
+                    for k, v in json.loads(result[0]).items()
+                )
+            ):
+                with connect() as db:
+                    done = db.execute(
+                        "SELECT value FROM archive_status WHERE key='export_done'"
+                    ).fetchone()
+                    if (
+                        mode == "full"
+                        and done
+                        and done[0] == source.stem + ":full"
+                        and json.loads(result[0]).get("ok")
+                    ):
+                        db.execute(
+                            "INSERT INTO completed_upload VALUES(%s) ON CONFLICT DO NOTHING",
+                            (source.stem,),
+                        )
+                        completed = {
+                            r[0]
+                            for r in db.execute("SELECT digest FROM completed_upload")
+                        }
+                        prune_uploads(upload.parent, time.time(), completed)
     return None, 0
+
+
+def critical(err):
+    return isinstance(
+        err, (GarminConnectAuthenticationError, GarminConnectTooManyRequestsError)
+    ) or http_status(err) in (401, 429)
+
+
+def downloads(client, pause=time.sleep):
+    with connect() as db:
+        tasks = db.execute("""SELECT id,garmin_id,day,attempts FROM workout_download JOIN workout ON id=workout_id
+             WHERE active AND retry_at<=now() ORDER BY retry_at LIMIT 3""").fetchall()
+    for wid, uid, day, attempts in tasks:
+        try:
+            pause(1)
+            payload = client.download_activity(
+                uid, dl_fmt=client.ActivityDownloadFormat.ORIGINAL
+            )
+            with zipfile.ZipFile(io.BytesIO(payload)) as activity, connect() as db:
+                filename = next(
+                    (f for f in activity.namelist() if f.lower().endswith(".fit")), None
+                )
+                if not filename or not fit_data(
+                    db,
+                    io.BytesIO(activity.read(filename)),
+                    activity_id=uid,
+                    source_day=day,
+                    api_fit=True,
+                ):
+                    raise ValueError("Missing original")
+                api_seen(db, ["private:workout_fit"])
+                db.execute(
+                    "INSERT INTO cloud_original VALUES(%s) ON CONFLICT DO NOTHING",
+                    (wid,),
+                )
+                db.execute("DELETE FROM workout_download WHERE workout_id=%s", (wid,))
+        except Exception as err:
+            if critical(err):
+                raise
+            with connect() as db:
+                delay = (
+                    timedelta(days=7)
+                    if http_status(err) in (404, 410)
+                    else timedelta(minutes=min(1440, 15 * 2 ** min(7, attempts)))
+                )
+                db.execute(
+                    """UPDATE workout_download SET attempts=attempts+1,retry_at=now()+%s,problem=%s
+                        WHERE workout_id=%s""",
+                    (delay, type(err).__name__, wid),
+                )
+
+
+def attempt(day, family, call, *args, **kwargs):
+    """Retry a failed source separately. Keep service-wide limits global."""
+    try:
+        result = call(*args, **kwargs)
+    except Exception as err:
+        if critical(err):
+            raise
+        LOG.warning("%s: %s", family, type(err).__name__)
+        with connect() as db:
+            db.execute(
+                """INSERT INTO sync_issue(day,family,problem) VALUES(%s,%s,%s)
+                ON CONFLICT(day,family) DO UPDATE SET checked=now(),problem=excluded.problem""",
+                (day, family, type(err).__name__),
+            )
+        return None
+    with connect() as db:
+        db.execute("DELETE FROM sync_issue WHERE day=%s AND family=%s", (day, family))
+    return result
+
+
+def detail(client, day, name):
+    with connect() as db:
+        if name in CLOUD_READERS:
+            collect_family(db, client, name, day)
+        else:
+            result = supplements(
+                db, client, name.removeprefix("additional_"), day, time.sleep
+            )
+            db.execute(
+                """INSERT INTO family_check(day,family,result) VALUES(%s,%s,%s)
+                    ON CONFLICT(day,family) DO UPDATE SET result=excluded.result,checked=now()""",
+                (day, name, result),
+            )
+
+
+def collect(client, today, mode):
+    now = datetime.now(UTC)
+    with connect() as db:
+        synced = dict(db.execute("SELECT day,fetched FROM checked_day"))
+        raw = db.execute(
+            "SELECT value FROM archive_status WHERE key='export_inventory'"
+        ).fetchone()
+        db.execute(
+            "INSERT INTO archive_status VALUES('cloud_live_since',%s) ON CONFLICT DO NOTHING",
+            (str(today - timedelta(days=2)),),
+        )
+        live_since = db.execute(
+            "SELECT value FROM archive_status WHERE key='cloud_live_since'"
+        ).fetchone()[0]
+        pilot_days = (
+            [
+                r[0]
+                for r in db.execute(
+                    "SELECT day FROM day_source WHERE source='export' UNION SELECT day FROM workout"
+                )
+            ]
+            if mode == "pilot" and raw
+            else []
+        )
+        complete = {
+            r[0]
+            for r in db.execute("""SELECT d.day FROM ha_daily d JOIN export_activity_day a USING(day)
+            WHERE d.metrics ?& ARRAY['steps_today','sleep_hours','overnight_hrv','resting_heart_rate']""")
+        }
+        checked = {
+            (d, f): stamp
+            for d, f, stamp in db.execute(
+                "SELECT day,family,checked FROM family_check WHERE day>=%s",
+                (today - timedelta(days=30),),
+            )
+        }
+        issues = {
+            (d, f): stamp
+            for d, f, stamp in db.execute("SELECT day,family,checked FROM sync_issue")
+        }
+    oldest = json.loads(raw[0]).get("first") if raw else None
+    first = (os.environ.get("CLOUD_START") or oldest) if mode == "full" else None
+    span = 30 if mode == "full" else 2
+    recent = [
+        today - timedelta(days=i)
+        for i in range(span + 1)
+        if i <= 2 or not first or today - timedelta(days=i) >= date.fromisoformat(first)
+    ]
+    backfill = backfill_days(recent[-1], first or live_since, pilot_days)
+
+    def retry(d, f):
+        return (d, f) not in issues or now - issues[d, f] >= timedelta(hours=1)
+
+    pending = [
+        d
+        for d in recent
+        if d not in synced or now - synced[d] >= cadence((today - d).days)
+    ]
+    pending.extend(
+        day for day in reversed(backfill) if day not in synced and day not in complete
+    )
+    for d, f in issues:
+        if f == "daily" and d not in pending:
+            pending.append(d)
+    inputs = {}
+    todo = [d for d in pending if retry(d, "daily")]
+    with connect() as db:
+        mark(db, "pending_days", str(sum(d < today for d in pending)))
+    for day in todo[:4]:
+        with connect() as db:
+            mark(db, "import_status", f"Synchronisiere {day}")
+        result = attempt(day, "daily", fetch_day, client, day)
+        if result is not None:
+            pending.remove(day)
+            if day in recent:
+                inputs.update(result)
+        time.sleep(5)
+    with connect() as db:
+        mark(db, "pending_days", str(sum(d < today for d in pending)))
+        if todo:
+            publish(db, today)
+    downloads(client)
+    names = [*CLOUD_READERS, *("additional_" + f for f in EXTRA)]
+    due = [
+        (d, f)
+        for d in recent
+        for f in names
+        if retry(d, f)
+        and (
+            (d, f) not in checked
+            or now - checked[d, f] >= max(timedelta(hours=1), cadence((today - d).days))
+        )
+    ]
+    due.extend(
+        (d, f) for d, f in issues if d not in recent and f in names and retry(d, f)
+    )
+    for day, family in due[:16]:
+        attempt(day, family, detail, client, day, family)
+    attempt(
+        today,
+        "sources",
+        sync_sources,
+        client,
+        today,
+        stress_inputs=inputs,
+        recent=recent,
+    )
+    stress_pending = attempt(today, "validation", sync_stress, client, today, inputs)
+    plan_checks()
+    checks_pending = attempt(today, "checks", run_checks, client)
+    gaps = []
+    if first and mode == "full":
+        with connect() as db:
+            gaps = family_gaps(db, first, recent[-1], limit=4)
+        for day, family in gaps:
+            if retry(day, family):
+                attempt(day, family, detail, client, day, family)
+                time.sleep(4)
+    with connect() as db:
+        publish(db, today)
+        db.execute(
+            "DELETE FROM sync_issue WHERE day<%s AND family IN ('checks','validation','sources')",
+            (today,),
+        )
+        mark(
+            db, "import_status", "Historischer Import" if pending or gaps else "Aktuell"
+        )
+    return len(todo) > 4 or len(due) > 16 or gaps or checks_pending or stress_pending
 
 
 def run():
@@ -239,12 +501,31 @@ def run():
     delay = 60
     client = None
     failed_signature, retry_at = None, 0
+    published = None
     while True:
         try:
             mode = os.environ["EXPORT_MODE"]
+            with connect() as db:
+                if not db.execute(
+                    "SELECT 1 FROM archive_status WHERE key='monitoring_clock_v1'"
+                ).fetchone():
+                    mark(db, "import_status", "Import · FIT-Zeitstempel")
+                    db.commit()
+                    repair_monitoring(db)
             failed_signature, retry_at = attempt_export(
                 mode, failed_signature, retry_at
             )
+            today = datetime.now(ZONE).date()
+            with connect() as db:
+                version = (
+                    today,
+                    db.execute(
+                        "SELECT value FROM archive_status WHERE key='export_signature'"
+                    ).fetchone(),
+                )
+                if version != published:
+                    publish(db, today)
+            published = version
             tokens = Path(os.environ["TOKEN_DIR"])
             if not any(tokens.glob("*.json")):
                 with connect() as db:
@@ -254,109 +535,18 @@ def run():
             if client is None:
                 client = Garmin()
                 client.login(str(tokens))
-            today = datetime.now(ZONE).date()
-            plan_checks()
-            checks_pending = run_checks(client)
-            with connect() as db:
-                synced = dict(db.execute("SELECT day,fetched FROM checked_day"))
-                raw = db.execute(
-                    "SELECT value FROM archive_status WHERE key='export_inventory'"
-                ).fetchone()
-                db.execute(
-                    "INSERT INTO archive_status(key,value) VALUES('cloud_live_since',%s) ON CONFLICT DO NOTHING",
-                    (str(today - timedelta(days=2)),),
-                )
-                live_since = db.execute(
-                    "SELECT value FROM archive_status WHERE key='cloud_live_since'"
-                ).fetchone()[0]
-                pilot_days = (
-                    [
-                        row[0]
-                        for row in db.execute(
-                            "SELECT day FROM day_source WHERE source='export' UNION SELECT day FROM workout"
-                        )
-                    ]
-                    if mode == "pilot" and raw
-                    else []
-                )
-            recent = [today - timedelta(days=d) for d in range(3)]
-            oldest = json.loads(raw[0]).get("first") if raw else None
-            first = (
-                (os.environ.get("CLOUD_START") or oldest) if mode == "full" else None
-            )
-            backfill = backfill_days(recent[-1], first or live_since, pilot_days)
-            pending = [
-                day
-                for day in recent
-                if day not in synced
-                or datetime.now(UTC) - synced[day] >= timedelta(hours=1)
-            ]
-            with connect() as db:
-                complete = {
-                    r[0]
-                    for r in db.execute("""SELECT d.day FROM ha_daily d JOIN export_activity_day a USING(day)
-                    WHERE d.metrics ?& ARRAY['steps_today','sleep_hours','overnight_hrv','resting_heart_rate']""")
-                }
-            pending.extend(
-                day for day in backfill if day not in synced and day not in complete
-            )
-            stress_inputs = {}
-            for day in pending[:24]:
-                with connect() as db:
-                    mark(db, "import_status", f"Synchronisiere {day}")
-                inputs = fetch_day(client, day)
-                if day in recent:
-                    stress_inputs.update(inputs)
-                time.sleep(5)
-            for day in recent:
-                for family in CLOUD_READERS:
-                    with connect() as db:
-                        fresh = db.execute(
-                            "SELECT 1 FROM family_check WHERE day=%s AND family=%s AND checked>now()-interval '1 hour'",
-                            (day, family),
-                        ).fetchone()
-                        if not fresh:
-                            collect_family(db, client, family, day)
-            for day in recent:
-                for family in EXTRA:
-                    with connect() as db:
-                        name = "additional_" + family
-                        if not db.execute(
-                            "SELECT 1 FROM family_check WHERE day=%s AND family=%s AND checked>now()-interval '1 hour'",
-                            (day, name),
-                        ).fetchone():
-                            supplements(db, client, family, day, time.sleep)
-                            db.execute(
-                                """INSERT INTO family_check(day,family,result) VALUES(%s,%s,'abgefragt') ON CONFLICT(day,family) DO UPDATE SET result=excluded.result,checked=now()""",
-                                (day, name),
-                            )
-            sync_sources(client, today, stress_inputs=stress_inputs)
-            stress_pending = sync_stress(client, today, stress_inputs)
-            gaps = []
-            if first and mode == "full":
-                with connect() as db:
-                    gaps = family_gaps(db, first, recent[-1])
-                for day, family in gaps:
-                    with connect() as db:
-                        collect_family(db, client, family, day)
-                    time.sleep(4)
-            with connect() as db:
-                mark(
-                    db,
-                    "import_status",
-                    "Aktuell"
-                    if len(pending) <= 24 and not gaps
-                    else "Historischer Import",
-                )
+            busy = collect(Cycle(client), today, mode)
             delay = 60
-            time.sleep(
-                30 if pending or gaps or checks_pending or stress_pending else 300
-            )
-        except Exception as err:  # noqa: BLE001 - keep the unattended sync worker running
-            # Provider errors can contain account details. Only log the exception type.
+            time.sleep(180 if busy else 300)
+        except Exception as err:  # noqa: BLE001 - supervise the worker across provider errors
             LOG.warning("Import will resume: %s", type(err).__name__)
-            with connect() as db:
-                mark(db, "import_status", f"Wiederholung: {type(err).__name__}")
+            if critical(err):
+                delay = max(delay, 900)
+            try:
+                with connect() as db:
+                    mark(db, "import_status", f"Wiederholung: {type(err).__name__}")
+            except Exception as offline:  # noqa: BLE001 - diagnostics must not terminate the worker
+                LOG.warning("Archive offline: %s", type(offline).__name__)
             client = None
             time.sleep(delay)
             delay = min(delay * 2, 3600)

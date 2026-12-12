@@ -4,85 +4,98 @@ views:
     path: heute
     icon: mdi:watch
     cards:
-      - type: entities
-        entities:
-          - sensor.garmin_steps_today
-          - sensor.garmin_step_goal
-          - sensor.garmin_distance_today
-          - sensor.garmin_active_minutes
-          - sensor.garmin_body_battery
-          - sensor.garmin_sleep_hours
-          - sensor.garmin_last_sync
+      - type: markdown
+        title: Tagesziel
+        content: |
+          {% set p = states('sensor.garmin_goal_progress')|float(none) %}
+          {% set steps = states('sensor.garmin_steps_today')|int(none) %}
+          {% set goal = states('sensor.garmin_step_goal')|int(none) %}
+          {% if p is not none and steps is not none and goal %}
+          ## {{ steps }} / {{ goal }} Schritte
+          {% set bars = [20, (p/5)|int]|min %}
+          **{{ '▰'*bars }}{{ '▱'*(20-bars) }}**　{{ p|round(0)|int }} %
+
+          {{ 'Ziel erreicht' if steps >= goal else (goal-steps)|string ~ ' Schritte fehlen noch' }}
+          {% else %}{{ steps if steps is not none else '–' }} Schritte · Zielvergleich ausstehend{% endif %}
+
+          {% set streak = state_attr('sensor.garmin_insights','streak') %}
+          {% if streak is not none %}**{{ streak }}** Zieltage in Folge · der heutige Tag zählt ab Zielerreichung.{% endif %}
+      - type: sensor
+        entity: sensor.garmin_body_battery
+        name: Body Battery · 24 Stunden
+        graph: line
+        hours_to_show: 24
+      - type: markdown
+        title: Letzte bestätigte Nacht
+        content: |
+          {% set id = 'sensor.garmin_confirmed_sleep' %}
+          {% set day = state_attr(id,'measurement_date') %}
+          {% if has_value(id) and day %}
+          {% set m = (states(id)|float * 60)|round|int %}
+          ## {{ m//60 }} h {{ '%02d'|format(m%60) }} min
+          {{ day[8:] }}.{{ day[5:7] }}.{{ day[:4] }} · Schlafscore {{ state_attr(id,'score') if state_attr(id,'score') is not none else '–' }}
+          {% if day != now().date()|string %}
+
+          Für heute liegt noch kein bestätigter Schlaf vor.{% endif %}
+          {% else %}Noch keine bestätigte Nacht.{% endif %}
+
+          {% set means = state_attr('sensor.garmin_insights','means') or {} %}
+          | Erholung | Heute | Ø 28 Tage |
+          |:--|--:|--:|
+          {%- for key,name in [('overnight_hrv','HRV · ms'),('resting_heart_rate','Ruhepuls · bpm'),('training_readiness','Bereitschaft')] %}
+          {% set id = 'sensor.garmin_' ~ key -%}
+          | {{ name }} | {{ states(id) if has_value(id) else '–' }} | {{ means[key][1][0] if key in means and means[key][1][1] else '–' }} |
+          {%- endfor %}
+      - type: markdown
+        title: Stand der Daten
+        content: |
+          **{{ states('sensor.garmin_health') }}**
+          {% for key,label in [('last_watch','Uhr'),('last_connection','Garmin Connect'),('last_daily','Tagesdaten')] %}
+          {% set t = as_datetime(states('sensor.garmin_' ~ key),none) %}
+          {{ label }}　{{ relative_time(t) ~ ' · ' ~ as_local(t).strftime('%d.%m. %H:%M') if t else 'ausstehend' }}  {{ '\n' -}}
+          {% endfor %}
+
+          HA-Statistiken　{{ states('sensor.garmin_history_status') }}
+
+          Ein Strich bedeutet, dass ein Wert fehlt oder für dieses Profil nicht freigegeben ist.
       - type: statistics-graph
-        title: Schritte pro Tag
+        title: Schritte · letzte Woche
         period: day
-        days_to_show: 30
+        days_to_show: 7
         chart_type: bar
         stat_types:
           - change
         entities:
           - entity: garmin_archive:steps_today
-            name: Schritte heute
-      - type: statistics-graph
-        title: Schritte pro Monat
-        period: month
-        days_to_show: 365
-        chart_type: bar
-        stat_types:
-          - change
-        entities:
-          - entity: garmin_archive:steps_today
-            name: Schritte heute
-  - title: Schlaf & Erholung
+            name: Schritte
+  - title: Erholung
     path: schlaf
     icon: mdi:power-sleep
     cards:
-      - type: entities
-        entities:
-          - sensor.garmin_sleep_hours
-          - sensor.garmin_sleep_score
-          - sensor.garmin_overnight_hrv
-          - sensor.garmin_resting_heart_rate
-      - type: statistics-graph
-        title: Schlafdauer · 7 Tage
-        period: day
-        days_to_show: 7
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:sleep_hours
-            name: Schlafdauer
-      - type: statistics-graph
-        title: Schlafscore · 7 Tage
-        period: day
-        days_to_show: 7
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:sleep_score
-            name: Schlafscore
-      - type: statistics-graph
-        title: Nächtliche HRV · 7 Tage
-        period: day
-        days_to_show: 7
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:overnight_hrv
-            name: Nächtliche HRV
-      - type: statistics-graph
-        title: Ruhepuls · 7 Tage
-        period: day
-        days_to_show: 7
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:resting_heart_rate
-            name: Ruhepuls
+      - type: markdown
+        title: Schlafphasen · heute
+        content: |
+          {% for key,label,unit in [('sleep_deep', 'Tiefschlaf', 'min'), ('sleep_light', 'Leichtschlaf', 'min'), ('sleep_rem', 'REM', 'min'), ('sleep_awake', 'Wach', 'min'), ('sleep_score', 'Schlafscore', '')] %}
+          {% set id = 'sensor.garmin_' ~ key %}
+          {% set day = state_attr(id,'measurement_date') %}
+          **{{ label }}**　{{ (states(id) | round(2, default=states(id))) ~ ' ' ~ unit if has_value(id) else '–' }}{% if has_value(id) and day %} · {{ day[8:] }}.{{ day[5:7] }}.{{ day[:4] }}{% endif %}  {{ '\n' -}}
+          {% endfor %}
+      - type: markdown
+        title: Rhythmus & Aufladung
+        content: "{% for attr,label in [('bedtime','Schlafbeginn'),('duration','Schlafdauer')] %}\n{% set v = state_attr('sensor.garmin_insights',attr) or [none,0] %}\n**{{ label }}**　{{ v[0] ~ ' min' if v[0] is not none else '–' }} · {{ v[1] }} Nächte  {{ '\\n' -}}\n{% endfor %}\n\nStandardabweichung über 28 Tage. Kleine Werte zeigen einen gleichmäßigeren Rhythmus.\n\n{% set g = state_attr('sensor.garmin_insights','last_gain') %}\n**Body Battery über Nacht**  \n{% if has_value('sensor.garmin_battery_gain') %}{{ states('sensor.garmin_battery_gain') }} Punkte · heute{% elif g %}{{ g[1] }} Punkte · {{ g[0] }}{% else %}Beide Grenzwerte fehlen oder sind unvollständig.{% endif %}\n"
+      - type: markdown
+        title: Erholung im Vergleich
+        content: |
+          {% set means = state_attr('sensor.garmin_insights','means') or {} %}
+          | Ø pro Tag | 7 T. | 28 T. | 90 T. |
+          |:--|--:|--:|--:|
+          {%- for k, label in [('sleep_hours', 'Schlaf · h'), ('sleep_score', 'Score'), ('overnight_hrv', 'HRV · ms'), ('resting_heart_rate', 'Ruhepuls'), ('battery_gain', 'Aufladung'), ('average_stress_awake', 'Stress wach'), ('average_stress_asleep', 'Stress Schlaf')] if k in means %}
+          | {{ label }} |{% for v,n in means[k] %} {{ v if n else '–' }}{% if n %} · {{ n }}{% endif %} |{% endfor %}
+          {%- else %}
+          | Noch keine Werte | – | – | – |
+          {%- endfor %}
+
+          Mittelwert · gemessene Tage. Heute zählt noch nicht mit.
       - type: statistics-graph
         title: Schlafdauer · 30 Tage
         period: day
@@ -92,376 +105,310 @@ views:
           - mean
         entities:
           - entity: garmin_archive:sleep_hours
-            name: Schlafdauer
+            name: Stunden
       - type: statistics-graph
-        title: Schlafscore · 30 Tage
+        title: Schlafphasen · Minuten
         period: day
         days_to_show: 30
         chart_type: line
         stat_types:
           - mean
         entities:
-          - entity: garmin_archive:sleep_score
-            name: Schlafscore
+          - entity: garmin_archive:sleep_deep
+            name: Tief
+          - entity: garmin_archive:sleep_light
+            name: Leicht
+          - entity: garmin_archive:sleep_rem
+            name: REM
+          - entity: garmin_archive:sleep_awake
+            name: Wach
       - type: statistics-graph
-        title: Nächtliche HRV · 30 Tage
+        title: Stress · wach und im Schlaf
         period: day
         days_to_show: 30
         chart_type: line
         stat_types:
           - mean
         entities:
-          - entity: garmin_archive:overnight_hrv
-            name: Nächtliche HRV
-      - type: statistics-graph
-        title: Ruhepuls · 30 Tage
-        period: day
-        days_to_show: 30
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:resting_heart_rate
-            name: Ruhepuls
-      - type: statistics-graph
-        title: Schlafdauer · 365 Tage
-        period: day
-        days_to_show: 365
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:sleep_hours
-            name: Schlafdauer
-      - type: statistics-graph
-        title: Schlafscore · 365 Tage
-        period: day
-        days_to_show: 365
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:sleep_score
-            name: Schlafscore
-      - type: statistics-graph
-        title: Nächtliche HRV · 365 Tage
-        period: day
-        days_to_show: 365
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:overnight_hrv
-            name: Nächtliche HRV
-      - type: statistics-graph
-        title: Ruhepuls · 365 Tage
-        period: day
-        days_to_show: 365
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:resting_heart_rate
-            name: Ruhepuls
-  - title: Herz & Stress
-    path: herz
-    icon: mdi:heart-pulse
-    cards:
-      - type: entities
-        entities:
-          - sensor.garmin_resting_heart_rate
-          - sensor.garmin_average_stress
-          - sensor.garmin_body_battery_high
-          - sensor.garmin_body_battery_low
-      - type: statistics-graph
-        title: Ruhepuls
-        period: day
-        days_to_show: 365
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
-          - entity: garmin_archive:resting_heart_rate
-            name: Ruhepuls
-      - type: statistics-graph
-        title: Stress
-        period: day
-        days_to_show: 30
-        chart_type: line
-        stat_types:
-          - mean
-        entities:
+          - entity: garmin_archive:average_stress_awake
+            name: Wach
+          - entity: garmin_archive:average_stress_asleep
+            name: Schlaf
           - entity: garmin_archive:average_stress
-            name: Durchschnittlicher Stress
+            name: Ganzer Tag
       - type: statistics-graph
-        title: Body Battery
+        title: HRV · Millisekunden
         period: day
         days_to_show: 30
         chart_type: line
         stat_types:
           - mean
         entities:
-          - entity: garmin_archive:body_battery_low
-            name: Body Battery Minimum
-          - entity: garmin_archive:body_battery_high
-            name: Body Battery Maximum
+          - entity: garmin_archive:overnight_hrv
+            name: HRV
+      - type: statistics-graph
+        title: Ruhepuls · ein Jahr
+        period: month
+        days_to_show: 365
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:resting_heart_rate
+            name: bpm
+  - title: Aktivität
+    path: aktivitaet
+    icon: mdi:walk
+    cards:
+      - type: markdown
+        title: Bewegung · heute
+        content: |
+          {% for key,label,unit in [('distance_today', 'Strecke', 'km'), ('active_minutes', 'Aktiv', 'min'), ('floors', 'Etagen', ''), ('floors_goal', 'Etagenziel', ''), ('ascent_m', 'Aufstieg', 'm'), ('active_calories', 'Aktivität', 'kcal'), ('calories', 'Gesamt', 'kcal'), ('moderate_minutes', 'Moderat', 'min'), ('vigorous_minutes', 'Intensiv', 'min'), ('intensity_goal', 'Wochenziel', 'min')] %}
+          {% set id = 'sensor.garmin_' ~ key %}
+          {% set day = state_attr(id,'measurement_date') %}
+          **{{ label }}**　{{ (states(id) | round(2, default=states(id))) ~ ' ' ~ unit if has_value(id) else '–' }}{% if has_value(id) and day %} · {{ day[8:] }}.{{ day[5:7] }}.{{ day[:4] }}{% endif %}  {{ '\n' -}}
+          {% endfor %}
+      - type: markdown
+        title: Schrittziele · bis gestern
+        content: |
+          {% set rows = state_attr('sensor.garmin_insights','activity') or [] %}
+          {% for week in rows %}
+          {{ (now().date() - timedelta(days=56 - 7*loop.index0)).strftime('%d.%m.') }}　{{ week|join(' ') }}  {{ '\n' -}}
+          {% else %}Noch keine Historie.{% endfor %}
+
+          🟩 Erreicht　🟨 Verfehlt　· Ohne Vergleich
+
+          {% set g = state_attr('sensor.garmin_insights','goals') %}
+          {% if g %}In 28 Tagen **{{ g[0] }} von {{ g[1] }}** bekannten Zielen erreicht.{% endif %}
+      - type: markdown
+        title: Bewegung im Vergleich
+        content: |
+          {% set means = state_attr('sensor.garmin_insights','means') or {} %}
+          | Ø pro Tag | 7 T. | 28 T. | 90 T. |
+          |:--|--:|--:|--:|
+          {%- for k, label in [('steps_today', 'Schritte'), ('distance_today', 'km'), ('active_minutes', 'Aktiv · min'), ('active_calories', 'Aktiv · kcal'), ('ascent_m', 'Aufstieg · m')] if k in means %}
+          | {{ label }} |{% for v,n in means[k] %} {{ v if n else '–' }}{% if n %} · {{ n }}{% endif %} |{% endfor %}
+          {%- else %}
+          | Noch keine Werte | – | – | – |
+          {%- endfor %}
+
+          Mittelwert · gemessene Tage. Heute zählt noch nicht mit.
+      - type: statistics-graph
+        title: Schritte pro Tag
+        period: day
+        days_to_show: 30
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:steps_today
+            name: Schritte
+      - type: statistics-graph
+        title: Strecke pro Monat
+        period: month
+        days_to_show: 365
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:distance_today
+            name: Kilometer
+      - type: statistics-graph
+        title: Intensitätsminuten pro Woche
+        period: week
+        days_to_show: 90
+        chart_type: bar
+        stat_types:
+          - change
+        entities:
+          - entity: garmin_archive:moderate_minutes
+            name: Moderat
+          - entity: garmin_archive:vigorous_minutes
+            name: Intensiv
   - title: Training
     path: training
     icon: mdi:run
     cards:
-      - type: entities
-        entities:
-          - sensor.garmin_workouts_all
-          - sensor.garmin_workout_minutes_all
-          - sensor.garmin_workout_km_all
+      - type: markdown
+        title: Seit Montag
+        content: |
+          {% set v = (state_attr('sensor.garmin_insights','volume') or {}).get('week',{}) %}
+          | Sport | Anzahl | min | km |
+          |:--|--:|--:|--:|
+          {%- for k,label in [('all','Gesamt'),('running','Laufen'),('walking','Gehen'),('cycling','Rad'),('swimming','Schwimmen'),('strength','Kraft'),('other','Weitere')] if k in v %}
+          | {{ label }} |{% for x,n in v[k] %} {{ x if n and n == v['days'] else '–' }} |{% endfor %}
+          {%- else %}
+          | Ausstehend | – | – | – |
+          {%- endfor %}
+
+          {% if v %}{{ v['all'][0][1] }} von {{ v['days'] }} Tagen erfasst. Unvollständige Summen bleiben offen.{% endif %}
+      - type: markdown
+        title: Dieser Monat
+        content: |
+          {% set v = (state_attr('sensor.garmin_insights','volume') or {}).get('month',{}) %}
+          | Sport | Anzahl | min | km |
+          |:--|--:|--:|--:|
+          {%- for k,label in [('all','Gesamt'),('running','Laufen'),('walking','Gehen'),('cycling','Rad'),('swimming','Schwimmen'),('strength','Kraft'),('other','Weitere')] if k in v %}
+          | {{ label }} |{% for x,n in v[k] %} {{ x if n and n == v['days'] else '–' }} |{% endfor %}
+          {%- else %}
+          | Ausstehend | – | – | – |
+          {%- endfor %}
+
+          {% if v %}{{ v['all'][0][1] }} von {{ v['days'] }} Tagen erfasst. Unvollständige Summen bleiben offen.{% endif %}
+      - type: markdown
+        title: Laufen · Tempo und Puls
+        content: |
+          {% set last = state_attr('sensor.garmin_insights','last_training') %}
+          Letzter abgeschlossener Trainingstag　**{{ last or '–' }}**
+
+          | Lauftag | min/km | Ø bpm |
+          |:--|--:|--:|
+          {%- for d,s,hr in state_attr('sensor.garmin_insights','runs') or [] %}
+          | {{ d }} | {{ s//60 }}:{{ '%02d'|format(s%60) }} | {{ hr }} |
+          {%- else %}
+          | Keine Paare | – | – |
+          {%- endfor %}
+
+          Bis zu sechs Tage mit jeweils einem Lauf und beiden Messwerten. Einzelne Einheiten und Runden stehen in Grafana.
+      - type: markdown
+        title: Fitness · zuletzt gemessen
+        content: |
+          {% for key,label,unit in [('vo2max_running', 'VO₂max Laufen', 'ml/kg/min'), ('fitness_age', 'Fitnessalter', 'Jahre'), ('endurance_score', 'Ausdauer', ''), ('hill_score', 'Bergscore', ''), ('last_running_run_cadence', 'Laufkadenz', 'Schritte/min'), ('last_running_ground_contact', 'Bodenkontakt', 'ms'), ('last_running_step_length', 'Schrittlänge', 'mm')] %}
+          {% set id = 'sensor.garmin_' ~ key %}
+          {% set day = state_attr(id,'measurement_date') %}
+          **{{ label }}**　{{ (states(id) | round(2, default=states(id))) ~ ' ' ~ unit if has_value(id) else '–' }}{% if has_value(id) and day %} · {{ day[8:] }}.{{ day[5:7] }}.{{ day[:4] }}{% endif %}  {{ '\n' -}}
+          {% endfor %}
+      - type: markdown
+        title: Belastung · heute
+        content: |
+          {% for key,label,unit in [('training_readiness', 'Bereitschaft', ''), ('training_load_acute', 'Kurzfristig', ''), ('training_load_chronic', 'Langfristig', ''), ('load_ratio', 'Verhältnis', ''), ('load_status', 'Einordnung', '')] %}
+          {% set id = 'sensor.garmin_' ~ key %}
+          {% set day = state_attr(id,'measurement_date') %}
+          **{{ label }}**　{{ (states(id) | round(2, default=states(id))) ~ ' ' ~ unit if has_value(id) else '–' }}{% if has_value(id) and day %} · {{ day[8:] }}.{{ day[5:7] }}.{{ day[:4] }}{% endif %}  {{ '\n' -}}
+          {% endfor %}
       - type: statistics-graph
-        title: Trainingseinheiten
-        period: day
-        days_to_show: 7
-        chart_type: bar
-        stat_types:
-          - change
-        entities:
-          - entity: garmin_archive:workouts_running
-            name: Einheiten · Laufen
-          - entity: garmin_archive:workouts_cycling
-            name: Einheiten · Radfahren
-          - entity: garmin_archive:workouts_walking
-            name: Einheiten · Gehen und Wandern
-          - entity: garmin_archive:workouts_swimming
-            name: Einheiten · Schwimmen
-          - entity: garmin_archive:workouts_strength
-            name: Einheiten · Krafttraining
-          - entity: garmin_archive:workouts_other
-            name: Einheiten · Sonstige
-      - type: statistics-graph
-        title: Trainingsdistanz
-        period: day
-        days_to_show: 7
-        chart_type: bar
-        stat_types:
-          - change
-        entities:
-          - entity: garmin_archive:workout_km_running
-            name: Trainingsdistanz · Laufen
-          - entity: garmin_archive:workout_km_cycling
-            name: Trainingsdistanz · Radfahren
-          - entity: garmin_archive:workout_km_walking
-            name: Trainingsdistanz · Gehen und Wandern
-          - entity: garmin_archive:workout_km_swimming
-            name: Trainingsdistanz · Schwimmen
-          - entity: garmin_archive:workout_km_strength
-            name: Trainingsdistanz · Krafttraining
-          - entity: garmin_archive:workout_km_other
-            name: Trainingsdistanz · Sonstige
-      - type: statistics-graph
-        title: Trainingsdauer
-        period: day
-        days_to_show: 7
-        chart_type: bar
-        stat_types:
-          - change
-        entities:
-          - entity: garmin_archive:workout_minutes_running
-            name: Trainingsdauer · Laufen
-          - entity: garmin_archive:workout_minutes_cycling
-            name: Trainingsdauer · Radfahren
-          - entity: garmin_archive:workout_minutes_walking
-            name: Trainingsdauer · Gehen und Wandern
-          - entity: garmin_archive:workout_minutes_swimming
-            name: Trainingsdauer · Schwimmen
-          - entity: garmin_archive:workout_minutes_strength
-            name: Trainingsdauer · Krafttraining
-          - entity: garmin_archive:workout_minutes_other
-            name: Trainingsdauer · Sonstige
-      - type: statistics-graph
-        title: Trainingseinheiten
+        title: Trainingsminuten pro Woche
         period: week
         days_to_show: 90
         chart_type: bar
         stat_types:
           - change
         entities:
-          - entity: garmin_archive:workouts_running
-            name: Einheiten · Laufen
-          - entity: garmin_archive:workouts_cycling
-            name: Einheiten · Radfahren
-          - entity: garmin_archive:workouts_walking
-            name: Einheiten · Gehen und Wandern
-          - entity: garmin_archive:workouts_swimming
-            name: Einheiten · Schwimmen
-          - entity: garmin_archive:workouts_strength
-            name: Einheiten · Krafttraining
-          - entity: garmin_archive:workouts_other
-            name: Einheiten · Sonstige
+          - entity: garmin_archive:workout_minutes_all
+            name: Gesamt
       - type: statistics-graph
-        title: Trainingsdistanz
-        period: week
-        days_to_show: 90
-        chart_type: bar
-        stat_types:
-          - change
-        entities:
-          - entity: garmin_archive:workout_km_running
-            name: Trainingsdistanz · Laufen
-          - entity: garmin_archive:workout_km_cycling
-            name: Trainingsdistanz · Radfahren
-          - entity: garmin_archive:workout_km_walking
-            name: Trainingsdistanz · Gehen und Wandern
-          - entity: garmin_archive:workout_km_swimming
-            name: Trainingsdistanz · Schwimmen
-          - entity: garmin_archive:workout_km_strength
-            name: Trainingsdistanz · Krafttraining
-          - entity: garmin_archive:workout_km_other
-            name: Trainingsdistanz · Sonstige
-      - type: statistics-graph
-        title: Trainingsdauer
-        period: week
-        days_to_show: 90
-        chart_type: bar
-        stat_types:
-          - change
-        entities:
-          - entity: garmin_archive:workout_minutes_running
-            name: Trainingsdauer · Laufen
-          - entity: garmin_archive:workout_minutes_cycling
-            name: Trainingsdauer · Radfahren
-          - entity: garmin_archive:workout_minutes_walking
-            name: Trainingsdauer · Gehen und Wandern
-          - entity: garmin_archive:workout_minutes_swimming
-            name: Trainingsdauer · Schwimmen
-          - entity: garmin_archive:workout_minutes_strength
-            name: Trainingsdauer · Krafttraining
-          - entity: garmin_archive:workout_minutes_other
-            name: Trainingsdauer · Sonstige
-      - type: statistics-graph
-        title: Trainingseinheiten
+        title: Einheiten pro Monat
         period: month
         days_to_show: 365
         chart_type: bar
         stat_types:
           - change
         entities:
-          - entity: garmin_archive:workouts_running
-            name: Einheiten · Laufen
-          - entity: garmin_archive:workouts_cycling
-            name: Einheiten · Radfahren
-          - entity: garmin_archive:workouts_walking
-            name: Einheiten · Gehen und Wandern
-          - entity: garmin_archive:workouts_swimming
-            name: Einheiten · Schwimmen
-          - entity: garmin_archive:workouts_strength
-            name: Einheiten · Krafttraining
-          - entity: garmin_archive:workouts_other
-            name: Einheiten · Sonstige
-      - type: statistics-graph
-        title: Trainingsdistanz
-        period: month
-        days_to_show: 365
-        chart_type: bar
-        stat_types:
-          - change
-        entities:
-          - entity: garmin_archive:workout_km_running
-            name: Trainingsdistanz · Laufen
-          - entity: garmin_archive:workout_km_cycling
-            name: Trainingsdistanz · Radfahren
-          - entity: garmin_archive:workout_km_walking
-            name: Trainingsdistanz · Gehen und Wandern
-          - entity: garmin_archive:workout_km_swimming
-            name: Trainingsdistanz · Schwimmen
-          - entity: garmin_archive:workout_km_strength
-            name: Trainingsdistanz · Krafttraining
-          - entity: garmin_archive:workout_km_other
-            name: Trainingsdistanz · Sonstige
-      - type: statistics-graph
-        title: Trainingsdauer
-        period: month
-        days_to_show: 365
-        chart_type: bar
-        stat_types:
-          - change
-        entities:
-          - entity: garmin_archive:workout_minutes_running
-            name: Trainingsdauer · Laufen
-          - entity: garmin_archive:workout_minutes_cycling
-            name: Trainingsdauer · Radfahren
-          - entity: garmin_archive:workout_minutes_walking
-            name: Trainingsdauer · Gehen und Wandern
-          - entity: garmin_archive:workout_minutes_swimming
-            name: Trainingsdauer · Schwimmen
-          - entity: garmin_archive:workout_minutes_strength
-            name: Trainingsdauer · Krafttraining
-          - entity: garmin_archive:workout_minutes_other
-            name: Trainingsdauer · Sonstige
+          - entity: garmin_archive:workouts_all
+            name: Gesamt
   - title: Gesundheit
     path: gesundheit
-    icon: mdi:heart-circle
+    icon: mdi:heart-pulse
     cards:
+      - type: markdown
+        title: Atmung und Temperatur
+        content: |
+          {% for key,label,unit in [('respiration_avg', 'Atemzüge', '/min'), ('sleep_respiration', 'Im Schlaf', '/min'), ('spo2_avg', 'Pulse Ox', '%'), ('sleep_spo2', 'Im Schlaf', '%'), ('skin_temp_delta', 'Temperaturabweichung', '°C'), ('health_skin_temp', 'Hauttemperatur · Abweichung', '°C')] %}
+          {% set id = 'sensor.garmin_' ~ key %}
+          {% set day = state_attr(id,'measurement_date') %}
+          **{{ label }}**　{{ (states(id) | round(2, default=states(id))) ~ ' ' ~ unit if has_value(id) else '–' }}{% if has_value(id) and day %} · {{ day[8:] }}.{{ day[5:7] }}.{{ day[:4] }}{% endif %}  {{ '\n' -}}
+          {% endfor %}
+      - type: markdown
+        title: Längerfristiger Verlauf
+        content: |
+          {% set means = state_attr('sensor.garmin_insights','means') or {} %}
+          | Ø pro Tag | 7 T. | 28 T. | 90 T. |
+          |:--|--:|--:|--:|
+          {%- for k, label in [('sleep_respiration', 'Atemzüge/min'), ('sleep_spo2', 'Pulse Ox · %'), ('skin_temp_delta', 'Abweichung °C'), ('health_skin_temp', 'Haut · Δ °C')] if k in means %}
+          | {{ label }} |{% for v,n in means[k] %} {{ v if n else '–' }}{% if n %} · {{ n }}{% endif %} |{% endfor %}
+          {%- else %}
+          | Noch keine Werte | – | – | – |
+          {%- endfor %}
+
+          Mittelwert · gemessene Tage. Heute zählt noch nicht mit.
+      - type: markdown
+        title: Schlafumgebung · 90 Tage
+        content: "{% set rows = state_attr('sensor.garmin_insights','environment') or [] %}\n{% for r in rows %}\n**{{ state_attr(r.entity,'friendly_name') or r.entity }}**{% if r.events %} · Einschaltungen{% elif r.entity.startswith('light.') %} · Minuten an{% endif %}  \n{{ r.n }}/{{ r.windows }} Nächte · Ø {{ r.coverage if r.coverage is not none else '–' }} % Zeitabdeckung  \nDauer {{ r.sleep_hours[0] if r.sleep_hours[0] is not none else '–' }} (n={{ r.sleep_hours[1] }}) · Score {{ r.sleep_score[0] if r.sleep_score[0] is not none else '–' }} (n={{ r.sleep_score[1] }})\n{% else %}Noch keine passenden Schlafzimmerdaten.{% endfor %}\n\nPearson-Korrelation ab 10 Paaren mit Streuung und mindestens 90 % Zeitabdeckung je Nacht. Messwerte sind zeitgewichtet. Zusammenhänge belegen keine Ursache.\n"
       - type: statistics-graph
-        title: Nächtliche Sauerstoffsättigung
+        title: Atmung im Schlaf · 12 Monate
+        period: month
+        days_to_show: 365
+        chart_type: line
+        stat_types:
+          - mean
+        entities:
+          - entity: garmin_archive:sleep_respiration
+            name: Atemzüge/min
+      - type: statistics-graph
+        title: Pulse Ox · 30 Tage
         period: day
         days_to_show: 30
-        stat_types: [mean]
+        chart_type: line
+        stat_types:
+          - mean
         entities:
-          - garmin_archive:sleep_spo2
-          - garmin_archive:sleep_spo2_min
-      - type: statistics-graph
-        title: Zeit in den Schlafstadien
-        period: day
-        days_to_show: 30
-        stat_types: [mean]
-        entities:
-          - garmin_archive:sleep_deep
-          - garmin_archive:sleep_light
-          - garmin_archive:sleep_rem
-          - garmin_archive:sleep_awake
-      - type: statistics-graph
-        title: Abweichung der Hauttemperatur
-        period: day
-        days_to_show: 30
-        stat_types: [mean]
-        entities:
-          - garmin_archive:skin_temp_delta
-          - garmin_archive:skin_temp_delta_week
-      - type: statistics-graph
-        title: Atemfrequenz im Schlaf
-        period: day
-        days_to_show: 30
-        stat_types: [mean]
-        entities:
-          - garmin_archive:sleep_respiration
-  - title: Trainingszustand
-    path: trainingszustand
-    icon: mdi:run-fast
-    cards:
-      - type: entities
-        entities:
-          - sensor.garmin_training_readiness
-          - sensor.garmin_vo2max_running
-          - sensor.garmin_endurance_score
-          - sensor.garmin_hill_score
-      - type: statistics-graph
-        title: Trainingsbelastung
-        period: day
-        days_to_show: 90
-        stat_types: [mean]
-        entities:
-          - garmin_archive:training_load_acute
-          - garmin_archive:training_load_chronic
-      - type: statistics-graph
-        title: Laufzeitprognosen
-        period: day
-        days_to_show: 90
-        stat_types: [mean]
-        entities:
-          - garmin_archive:race_prediction_5k
-          - garmin_archive:race_prediction_10k
-  - title: Datenabdeckung
+          - entity: garmin_archive:sleep_spo2
+            name: Im Schlaf
+          - entity: garmin_archive:spo2_avg
+            name: Tagesmittel
+  - title: Archiv
     path: daten
-    icon: mdi:calendar-check
+    icon: mdi:database-check
     cards:
       - type: entities
+        title: Synchronisierung
         entities:
-          - sensor.garmin_last_sync
-          - sensor.garmin_import_status
+          - entity: sensor.garmin_health
+            name: Archiv
+          - entity: sensor.garmin_history_status
+            name: HA-Statistiken
+          - entity: sensor.garmin_last_connection
+            name: Garmin Connect
+          - entity: sensor.garmin_last_watch
+            name: Uhr
+          - entity: sensor.garmin_last_daily
+            name: Tagesdaten
+          - entity: sensor.garmin_last_detail
+            name: Wellness-FIT
+          - entity: sensor.garmin_pending_days
+            name: Offene Tage
+          - entity: sensor.garmin_queued_workouts
+            name: Aktivitäten in Warteschlange
+          - entity: sensor.garmin_failed_sources
+            name: Fehlerhafte Quellen
+      - type: markdown
+        title: Quellen und Datensicherung
+        content: "{% set errors = state_attr('sensor.garmin_health','problems') or [] %}\n**Import**　{{ states('sensor.garmin_import_status') }}\n{% if errors %}\n\n**Quellen prüfen**　{{ errors|join(', ') }}{% endif %}\n{% if state_attr('sensor.garmin_health','future_sample') %}\n\nMesszeit in der Zukunft erkannt.{% endif %}\n\n**Letzte erfolgreiche automatische Sicherung**  \n{% set t = as_datetime(states('sensor.backup_last_successful_automatic_backup'), none) %}\n{{ as_local(t).strftime('%d.%m.%Y · %H:%M') if t else 'Kein Zeitpunkt verfügbar' }}\n\nBackup-Manager　{{ states('sensor.backup_backup_manager_state') if has_value('sensor.backup_backup_manager_state') else '–' }}\n\nDie Sicherungszeit gilt für Home Assistant. Den App-Inhalt in den Backup-Details prüfen.\n"
+      - type: markdown
+        title: Abdeckung · bis gestern
+        content: |
+          {% set rows = state_attr('sensor.garmin_insights','coverage') or [] %}
+          {% for week in rows %}
+          {{ (now().date() - timedelta(days=56 - 7*loop.index0)).strftime('%d.%m.') }}　{{ week|join(' ') }}  {{ '\n' -}}
+          {% else %}Noch keine Historie.{% endfor %}
+
+          🟩 Alle vier Werte　🟨 Teilweise　⬜ Keine
+
+          **Fehltage in 28 Tagen**
+          {% set values = state_attr('sensor.garmin_insights','missing') or [] %}
+          {% for count in values %}
+          {{ ['Schritte','Schlaf','HRV','Ruhepuls'][loop.index0] }}　{{ count }}  {{ '\n' -}}
+          {% endfor %}
+      - type: entities
+        title: Speicher
+        entities:
+          - entity: sensor.garmin_storage_state
+            name: Vor Import oder Update
+          - entity: sensor.garmin_database_mb
+            name: PostgreSQL
+          - entity: sensor.garmin_growth_mb
+            name: Wachstum pro Tag
+          - entity: sensor.garmin_free_gb
+            name: Freier Platz
+          - entity: sensor.garmin_reserve_gb
+            name: Reserve

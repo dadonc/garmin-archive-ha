@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 from fit_records import SAMPLES, STAGE, SUMMARY, FitFile, audit_fit, detail_fields
 from fit_records import FitDecodeError as FitParseError
+from monitoring import timed_records
 from observations import (
     api_seen,
     flush_audit,
@@ -364,21 +365,13 @@ def fit_data(
                 )
         return True
     wellness_summaries(db, fit, selected, api_fit=api_fit)
-    anchor = None
     matched = selected is None
     rows = []
-    for msg in fit.get_messages():
+    limit = datetime.now(UTC) + timedelta(minutes=5)
+    for msg, anchor, _ in timed_records(fit):
         data = msg.get_values()
-        stamp = data.get("timestamp") or data.get("stress_level_time")
-        if isinstance(stamp, datetime):
-            anchor = instant(stamp)
-        elif (
-            msg.name == "monitoring" and anchor and data.get("timestamp_16") is not None
-        ):
-            epoch = datetime(1989, 12, 31, tzinfo=UTC)
-            previous = int((anchor - epoch).total_seconds())
-            anchor += timedelta(seconds=(data["timestamp_16"] - previous) % 65536)
-        else:
+        if anchor > limit:
+            mark(db, "future_sample", anchor.isoformat())
             continue
         if selected is not None and anchor.astimezone(ZONE).date() not in selected:
             continue

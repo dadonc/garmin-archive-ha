@@ -726,3 +726,148 @@ with connect() as db:
 print(
     "Verified signed stress categories, ambiguous nights, input gaps and per-field publication."
 )
+
+
+def reliability():
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from collector import downloads
+    from fit_records import FitRecord
+    from monitoring import EPOCH, repair_monitoring, timed_records
+    from publication import diagnostics, history, publish
+    from schedule import Cycle, cadence
+
+    from archive import ZONE
+
+    base = EPOCH + timedelta(seconds=65500)
+    records = [
+        FitRecord("monitoring", {"timestamp": base}),
+        FitRecord("event", {"timestamp": base + timedelta(seconds=120)}),
+        FitRecord("monitoring", {"timestamp_16": 24}),
+    ]
+    _, corrected, old = list(
+        timed_records(SimpleNamespace(get_messages=lambda: iter(records)))
+    )[-1]
+    assert corrected == base + timedelta(seconds=60) and old - corrected == timedelta(
+        seconds=65536
+    )
+    with connect() as db:
+        db.execute("DELETE FROM archive_status WHERE key='monitoring_clock_v1'")
+        db.execute(
+            "INSERT INTO sample VALUES('intensity',%s,10,0),('intensity',%s,11,1)",
+            (old, corrected),
+        )
+        with patch(
+            "monitoring.replay_rows",
+            return_value=iter([("intensity", corrected, old, 10)]),
+        ):
+            repair_monitoring(db)
+            repair_monitoring(db)
+        assert db.execute(
+            "SELECT value FROM sample WHERE metric='intensity' AND stamp IN (%s,%s)",
+            (old, corrected),
+        ).fetchall() == [(11,)]
+        db.rollback()
+
+    class Broken(GarminDay):
+        ActivityDownloadFormat = SimpleNamespace(ORIGINAL="test")
+        activity = (
+            {
+                "activityId": 9876543,
+                "startTimeGMT": "2022-10-30T12:00:00",
+                "duration": 3800,
+            },
+        )
+
+        def get_activities_by_date(self, *args):
+            return list(self.activity)
+
+        def download_activity(self, *args, **kwargs):
+            return b"broken"
+
+    client = Broken()
+    target = date(2022, 10, 30)
+
+    def fetch():
+        fetch_day(client, target, pause=lambda _: None)
+
+    fetch()
+    downloads(client, pause=lambda _: None)
+    today = datetime.now(ZONE).date()
+    with connect() as db:
+        metrics = projection(db, since=target, until=target)[0]["metrics"]
+        assert (
+            metrics["steps_today"] == 4300
+            and metrics["workouts_all"] == 1
+            and "workout_km_all" not in metrics
+        )
+        assert db.execute(
+            "SELECT attempts,problem FROM workout_download WHERE problem IS NOT NULL"
+        ).fetchone() == (1, "BadZipFile")
+        assert diagnostics(db, today)["failed_sources"] >= 1
+        db.execute(
+            "UPDATE archive_status SET value='Aktuell' WHERE key='import_status'"
+        )
+        for offset in range(3):
+            db.execute(
+                "INSERT INTO family_check(day,family,result) VALUES(%s,'wellness_fit','Format prüfen · BadZipFile') ON CONFLICT(day,family) DO UPDATE SET result=excluded.result",
+                (today - timedelta(days=offset),),
+            )
+        status = diagnostics(db, today)
+        assert (
+            status["health"] == "Teilweise synchronisiert"
+            and "wellness_fit" in status["problems"]
+        )
+        assert "last_daily" not in status
+        publish(db, today)
+    with connect() as db:
+        first = history(db, "")
+    client.activity = []
+    fetch()
+    with connect() as db:
+        assert db.execute(
+            "SELECT active FROM workout WHERE garmin_id='9876543'"
+        ).fetchone() == (True,)
+        db.execute(
+            "UPDATE workout SET missing_since=now()-interval '2 hours' WHERE garmin_id='9876543'"
+        )
+    fetch()
+    with connect() as db:
+        assert db.execute(
+            "SELECT active FROM workout WHERE garmin_id='9876543'"
+        ).fetchone() == (False,)
+        publish(db, today)
+    with connect() as db:
+        delta = history(db, first["cursor"])
+        assert (
+            not delta["full"]
+            and len(delta["days"]) == 1
+            and delta["days"][0]["metrics"]["workouts_all"] == 0
+        )
+    with connect() as db:
+        assert history(db, delta["cursor"])["days"] == []
+    client.activity = Broken.activity
+    fetch()
+    with connect() as db:
+        assert db.execute(
+            "SELECT active FROM workout WHERE garmin_id='9876543'"
+        ).fetchone() == (True,)
+    assert [cadence(i).total_seconds() / 60 for i in (0, 1, 7, 30)] == [
+        25,
+        150,
+        1440,
+        10080,
+    ]
+    with patch.object(client, "get_stats", wraps=client.get_stats) as mock:
+        cycle = Cycle(client)
+        cycle.get_stats("test")
+        cycle.get_stats("test")
+        assert mock.call_count == 1
+
+
+reliability()
+print(
+    "Verified clock wrap, idempotent cloud preservation, corrupt workout recovery, partial sync, deltas and caching."
+)

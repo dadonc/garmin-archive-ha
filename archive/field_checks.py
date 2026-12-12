@@ -378,7 +378,17 @@ def requests(db, client, family, day, methods, pause, inspect=None):
 
 
 def supplements(db, client, family, day, pause):
-    requests(db, client, family, day, EXTRA[family], pause)
+    results = requests(db, client, family, day, EXTRA[family], pause)
+    return next(
+        (
+            "Format prüfen · " + result
+            for result in results
+            if " Format " in result
+            or "HTTP 4" in result
+            and not result.endswith(("404", "410"))
+        ),
+        "abgefragt",
+    )
 
 
 def recheck_hydration(client, pause):

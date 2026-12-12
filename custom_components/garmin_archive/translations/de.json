@@ -19,5 +19,19 @@
     "abort": {
       "already_configured": "Das Archiv ist bereits eingerichtet."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Veröffentlichung",
+        "description": "Das Profil begrenzt neue Sensorwerte und Statistiken in HA. Frühere Daten bleiben erhalten. Ohne Auswahl werden im persönlichen Profil geeignete Sensoren aus dem Schlafzimmer verwendet.",
+        "data": {
+          "profile": "Profil",
+          "exclude": "Messwerte ausschließen",
+          "environment": "Schlafumgebung auswerten",
+          "bedroom": "Schlafzimmer · Sensoren und Licht"
+        }
+      }
+    }
   }
 }

@@ -58,7 +58,7 @@ def generate(folder, prefix):
             chart("Body Battery", {"body_battery": "Body Battery"}),
             panel(
                 "Letztes Training",
-                "SELECT day AS Datum,sport AS Sport,round((meters/1000)::numeric,2) AS km FROM workout ORDER BY started DESC LIMIT 1",
+                "SELECT day AS Datum,sport AS Sport,round((meters/1000)::numeric,2) AS km FROM workout WHERE active ORDER BY started DESC LIMIT 1",
                 "table",
             ),
             panel(
@@ -176,14 +176,26 @@ def generate(folder, prefix):
             panel(
                 f"Training je Sport und {label}",
                 f"""SELECT date_trunc('{period}',day::timestamp) AS Zeitraum,sport_group AS Sport,
-            count(*) AS Einheiten,round((sum(meters)/1000)::numeric,2) AS km,round((sum(seconds)/60)::numeric,1) AS Minuten
-            FROM workout WHERE $__timeFilter(day::timestamp) GROUP BY 1,2 ORDER BY 1 DESC,2""",
+            count(*) AS Einheiten,CASE WHEN count(meters)=count(*) THEN round((sum(meters)/1000)::numeric,2) END AS km,CASE WHEN count(seconds)=count(*) THEN round((sum(seconds)/60)::numeric,1) END AS Minuten
+            FROM workout WHERE active AND $__timeFilter(day::timestamp) GROUP BY 1,2 ORDER BY 1 DESC,2""",
                 "table",
             )
         )
+    daily["training"].append(
+        panel(
+            "Laufen · Tempo und mittlerer Messpuls",
+            """SELECT w.started AS Start, round((w.meters/1000)::numeric,2) AS km,
+        round((w.seconds*1000/(60*w.meters))::numeric,2) AS Minuten_pro_km,
+        round(avg((p.fields->>'hr')::numeric),1) AS Puls,count(p.fields->>'hr') AS Messwerte
+        FROM workout w LEFT JOIN workout_point p ON p.workout_id=w.id AND p.kind='record'
+        WHERE w.active AND w.sport_group='running' AND w.meters>0 AND w.seconds>0 AND $__timeFilter(w.started)
+        GROUP BY w.id ORDER BY w.started DESC""",
+            "table",
+        )
+    )
     activity = panel(
         "Aktivitäten",
-        """SELECT id,started AS Start,sport AS Sport,meters/1000 AS km,seconds/60 AS Minuten,
+        """SELECT id,active AS Aktiv,started AS Start,sport AS Sport,meters/1000 AS km,seconds/60 AS Minuten,
         (extract(epoch from started)*1000)::bigint AS von,
         (extract(epoch from started+coalesce(seconds,86400)*interval '1 second')*1000)::bigint AS bis
         FROM workout WHERE $__timeFilter(started) ORDER BY started DESC""",

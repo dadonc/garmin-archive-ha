@@ -145,9 +145,10 @@ def run():
             if p["title"] == "GPS-Strecke":
                 assert len(result["frames"][0]["data"]["values"][0]) == 3
             if p["title"] == "Aktivitäten":
-                _, starts, _, _, minutes, lower, upper = result["frames"][0]["data"][
-                    "values"
-                ]
+                _, active, starts, _, _, minutes, lower, upper = result["frames"][0][
+                    "data"
+                ]["values"]
+                assert all(active)
                 assert lower == starts
                 assert upper == [round(t + m * 60000) for t, m in zip(starts, minutes)]
                 data_link = p["fieldConfig"]["overrides"][0]["properties"][0]["value"][

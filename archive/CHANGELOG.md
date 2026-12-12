@@ -1,3 +1,12 @@
+# 0.4.0
+
+- Repair compressed monitoring timestamps once from retained FIT files. Keep originals and higher-priority readings.
+- Reconcile withdrawn dates and individual values in Recorder. Transfer changed days independently of live sensor updates.
+- Queue original workouts, revisit delayed uploads, report partial failures and track disk headroom.
+- Choose which summaries to publish. Explore six dashboard views with dated measurements, personal comparisons and matched sleep windows.
+
+Back up the app and Home Assistant together. Update the app first, then the integration and dashboard. Allow time for the first FIT replay.
+
 # 0.3.6
 
 Calculate awake and asleep stress summaries from signed wellness FIT samples and dated sleep windows. Check daily totals and each field against exported summaries before automatic publication. Datenabdeckung shows the comparison counts and method used each day.

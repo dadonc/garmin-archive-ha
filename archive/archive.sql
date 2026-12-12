@@ -1,6 +1,11 @@
 CREATE TABLE IF NOT EXISTS day_source(day date, source text, metrics jsonb NOT NULL, PRIMARY KEY(day,source));
 CREATE TABLE IF NOT EXISTS workout(id bigserial PRIMARY KEY, garmin_id text UNIQUE, started timestamptz NOT NULL,
     day date NOT NULL, sport text NOT NULL, sport_group text NOT NULL, seconds float8, meters float8, priority smallint NOT NULL);
+ALTER TABLE workout ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true;
+ALTER TABLE workout ADD COLUMN IF NOT EXISTS missing_since timestamptz;
+CREATE TABLE IF NOT EXISTS workout_download(
+    workout_id bigint PRIMARY KEY REFERENCES workout, attempts int NOT NULL DEFAULT 0,
+    retry_at timestamptz NOT NULL DEFAULT now(), problem text);
 CREATE TABLE IF NOT EXISTS cloud_original(workout_id bigint PRIMARY KEY REFERENCES workout);
 CREATE INDEX IF NOT EXISTS workout_started ON workout(started);
 CREATE TABLE IF NOT EXISTS workout_point(workout_id bigint REFERENCES workout, kind text, stamp timestamptz, seq int,
@@ -51,10 +56,12 @@ CREATE TABLE IF NOT EXISTS export_activity_day(day date PRIMARY KEY);
 CREATE OR REPLACE VIEW ha_daily AS
 WITH dates AS (SELECT day FROM day_source UNION SELECT day FROM workout UNION SELECT day FROM checked_day UNION SELECT day FROM summary_value),
 sport_totals AS (
-    SELECT day,coalesce(sport_group,'all') AS sport,count(*) AS n,sum(seconds)/60 AS minutes,sum(meters)/1000 AS km
-    FROM workout GROUP BY GROUPING SETS ((day,sport_group),(day))
+    SELECT day,coalesce(sport_group,'all') AS sport,count(*) AS n,
+    CASE WHEN count(seconds)=count(*) THEN sum(seconds)/60 END AS minutes,
+    CASE WHEN count(meters)=count(*) THEN sum(meters)/1000 END AS km
+    FROM workout WHERE active GROUP BY GROUPING SETS ((day,sport_group),(day))
 ), totals AS (
-    SELECT day,jsonb_object_agg(metric,val) FILTER (WHERE val IS NOT NULL) AS metrics FROM sport_totals
+    SELECT day,jsonb_object_agg(metric,val) AS metrics FROM sport_totals
     CROSS JOIN LATERAL (VALUES ('workouts_'||sport,n::float8),('workout_minutes_'||sport,minutes),('workout_km_'||sport,km)) AS t(metric,val)
     GROUP BY day
 ), zero_totals AS (
@@ -62,8 +69,8 @@ sport_totals AS (
     unnest(ARRAY['all','running','cycling','walking','swimming','strength','other']) sport,
     unnest(ARRAY['workouts_','workout_minutes_','workout_km_']) prefix
 )
-SELECT dates.day,coalesce(e.metrics,'{}') || coalesce(x.metrics,'{}') || coalesce(c.metrics,'{}') ||
-    CASE WHEN checked_day.day IS NOT NULL OR export_activity_day.day IS NOT NULL THEN zero_totals.metrics ELSE '{}' END || coalesce(t.metrics,'{}') AS metrics
+SELECT dates.day,jsonb_strip_nulls(coalesce(e.metrics,'{}') || coalesce(x.metrics,'{}') || coalesce(c.metrics,'{}') ||
+    CASE WHEN checked_day.day IS NOT NULL OR export_activity_day.day IS NOT NULL THEN zero_totals.metrics ELSE '{}' END || coalesce(t.metrics,'{}')) AS metrics
 FROM dates CROSS JOIN zero_totals LEFT JOIN day_source e ON e.day=dates.day AND e.source='export'
 LEFT JOIN day_source c ON c.day=dates.day AND c.source='cloud'
 LEFT JOIN (SELECT day,jsonb_object_agg(metric,value) AS metrics FROM metric_days GROUP BY day) x ON x.day=dates.day
@@ -95,3 +102,16 @@ CREATE TABLE IF NOT EXISTS api_boundary_proof(metric text,day date,PRIMARY KEY(m
 
 CREATE TABLE IF NOT EXISTS hydration_recheck(day date PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS api_total_check(metric text,day date,matched boolean NOT NULL,PRIMARY KEY(metric,day));
+
+-- Only the collector publishes revisions. NULL records retract previously published days.
+CREATE TABLE IF NOT EXISTS history_day(day date PRIMARY KEY, metrics jsonb, revision bigint NOT NULL);
+CREATE INDEX IF NOT EXISTS history_revision ON history_day(revision);
+CREATE TABLE IF NOT EXISTS history_head(singleton boolean PRIMARY KEY CHECK(singleton),
+    generation uuid NOT NULL DEFAULT gen_random_uuid(), revision bigint NOT NULL DEFAULT 0);
+INSERT INTO history_head(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS sleep_window(day date PRIMARY KEY, started timestamptz NOT NULL, ended timestamptz NOT NULL, priority smallint NOT NULL);
+CREATE TABLE IF NOT EXISTS completed_upload(digest text PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS storage_day(day date PRIMARY KEY, bytes bigint NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_issue(day date, family text, problem text NOT NULL,
+    checked timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(day,family));
+CREATE INDEX IF NOT EXISTS sample_recent ON sample(stamp DESC);

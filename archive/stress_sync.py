@@ -119,9 +119,10 @@ def stress_jobs(db, today):
         for (day,) in db.execute(
             """SELECT day FROM stress_day
         WHERE checked IS NULL OR (expires<=now() AND checked<expires)
-          OR (day >= %s AND checked < now()-interval '1 hour')
+          OR (day >= %s AND checked < now()-interval '1 hour'
+               AND EXISTS(SELECT FROM checked_day d WHERE d.day=stress_day.day AND d.fetched>stress_day.checked))
         ORDER BY day DESC LIMIT 8""",
-            (today - timedelta(days=2),),
+            (today - timedelta(days=30),),
         )
     ]
 

@@ -6,7 +6,45 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 
+from . import selected
+from .insights import gain
 from .metrics import DOMAIN, LEGACY, METRICS, OCCASIONAL
+
+TIMES = {
+    "last_sync": "Letzte Synchronisierung",
+    "last_connection": "Garmin-Verbindung",
+    "last_watch": "Letzte Aufzeichnung",
+    "last_daily": "Tagesdaten",
+    "last_detail": "Wellness-FIT",
+}
+STATUS = {
+    "health": "Archivzustand",
+    "import_status": "Importstatus",
+    "failed_sources": "Fehlerhafte Quellen",
+    "pending_days": "Offene Tage",
+    "queued_workouts": "Offene Aktivitäten",
+    "database_mb": "Datenbank",
+    "growth_mb": "Wachstum pro Tag",
+    "free_gb": "Speicher frei",
+    "reserve_gb": "Speicherreserve",
+    "storage_state": "Speicherstatus",
+    "history_status": "HA-Statistiken",
+    **TIMES,
+}
+EXTRA = {
+    "insights": "Vergleiche",
+    "confirmed_sleep": "Letzte bestätigte Nacht",
+    "goal_progress": "Schrittziel erreicht",
+    "battery_gain": "Nächtliche Veränderung",
+}
+UNITS = {
+    "database_mb": "MiB",
+    "growth_mb": "MiB/d",
+    "free_gb": "GiB",
+    "reserve_gb": "GiB",
+    "goal_progress": "%",
+    "confirmed_sleep": "h",
+}
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -15,11 +53,21 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
     @callback
     def discover():
-        keys = (
-            LEGACY
-            | {"last_sync", "import_status"}
-            | (METRICS.keys() & coordinator.data.get("observed", {}).keys())
+        data = coordinator.data
+        allowed = selected(entry.options)
+        keys = set(STATUS) if entry.options.get("profile") != "archive" else {"health"}
+        keys.update(
+            allowed
+            & (LEGACY | data.get("observed", {}).keys() | data["metrics"].keys())
         )
+        if allowed:
+            keys.add("insights")
+        if "sleep_hours" in allowed:
+            keys.add("confirmed_sleep")
+        if {"step_goal", "steps_today"} <= allowed:
+            keys.add("goal_progress")
+        if {"body_battery_sleep_start", "body_battery_sleep_end"} <= allowed:
+            keys.add("battery_gain")
         new = sorted(keys - added)
         if new:
             added.update(new)
@@ -44,11 +92,11 @@ class ArchiveSensor(SensorEntity):
         self._attr_unique_id = f"garmin_archive_{key}"
         if key in METRICS:
             self._attr_name, self._attr_native_unit_of_measurement, _ = METRICS[key]
-        elif key == "last_sync":
-            self._attr_name = "Letzte Synchronisierung"
-            self._attr_device_class = SensorDeviceClass.TIMESTAMP
         else:
-            self._attr_name = "Importstatus"
+            self._attr_name = (STATUS | EXTRA)[key]
+            self._attr_native_unit_of_measurement = UNITS.get(key)
+            if key in TIMES:
+                self._attr_device_class = SensorDeviceClass.TIMESTAMP
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
@@ -74,9 +122,34 @@ class ArchiveSensor(SensorEntity):
                     {"measurement_date": measured} if measured else {}
                 )
             return
+        publication = self.coordinator.publication()
         value = data["status"].get(self.key)
-        self._attr_native_value = (
-            datetime.fromisoformat(value)
-            if value and self.key == "last_sync"
-            else value
-        )
+        if self.key in TIMES and value:
+            value = datetime.fromisoformat(value)
+        elif self.key == "history_status":
+            value = publication["history_status"]
+        elif self.key == "insights":
+            value = publication["history_status"]
+            self._attr_extra_state_attributes = publication.get("insights", {})
+        elif self.key == "confirmed_sleep":
+            night = data.get("night", {})
+            value = night.get("hours")
+            self._attr_extra_state_attributes = {
+                "measurement_date": night.get("day"),
+                "score": night.get("score"),
+            }
+        elif self.key == "goal_progress":
+            m = data["metrics"]
+            value = (
+                round(100 * m["steps_today"] / m["step_goal"], 1)
+                if m.get("step_goal", 0) > 0 and "steps_today" in m
+                else None
+            )
+        elif self.key == "battery_gain":
+            value = gain(data["metrics"])
+        elif self.key == "health":
+            self._attr_extra_state_attributes = {
+                k: data["status"].get(k)
+                for k in ("monitoring_clock_v1", "future_sample", "problems")
+            }
+        self._attr_native_value = value

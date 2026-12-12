@@ -8,11 +8,13 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
 from homeassistant import config_entries, loader
 from homeassistant.bootstrap import async_load_base_functionality
 from homeassistant.components.recorder import get_instance
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.recorder import async_initialize_recorder
+from homeassistant.helpers.template import Template
 from homeassistant.setup import async_setup_component
 
 
@@ -39,6 +41,14 @@ async def run(root):
         )
         assert result["type"] == "create_entry", result["type"]
         await hass.async_block_till_done()
+        entry = result["result"]
+
+        async def settled():
+            await entry.runtime_data.history_task
+            assert entry.runtime_data.publication()["history_status"] == "Aktuell"
+            await get_instance(hass).async_block_till_done()
+
+        await settled()
         for key, val in (
             ("steps_today", "4103"),
             ("resting_heart_rate", "55"),
@@ -60,23 +70,133 @@ async def run(root):
         assert await asyncio.to_thread(counts) == (6, 12303)
         assert await hass.config_entries.async_reload(result["result"].entry_id)
         assert await asyncio.to_thread(counts) == (6, 12303)
-        from custom_components import garmin_archive
+        from datetime import UTC, datetime
+        from types import SimpleNamespace
 
+        from custom_components import garmin_archive
+        from custom_components.garmin_archive.insights import average, correlations
+
+        def state(t, value):
+            return SimpleNamespace(
+                last_updated=datetime.fromtimestamp(t, UTC), state=value
+            )
+
+        assert average(
+            [state(0, "off"), state(60, "on"), state(180, "off")], 0, 240, True
+        ) == [2, 1, 100]
+        assert average([state(0, "19"), state(60, "21")], 0, 240, False) == [
+            20.5,
+            0,
+            100,
+        ]
+        assert average([state(0, "unknown"), state(60, "21")], 0, 240, False) is None
+        matched = {
+            i: {
+                "rooms": {"sensor.room": "temperature"},
+                "values": {"sensor.room": [i, 0, 100]},
+            }
+            for i in range(10)
+        }
+        records = {i: {"sleep_hours": i, "sleep_score": 50} for i in range(10)}
+        sample = correlations(matched, ["sensor.room"], records)
+        assert sample[0]["sleep_hours"] == [1.0, 10] and sample[0]["sleep_score"] == [
+            None,
+            10,
+        ]
+        for view in yaml.safe_load(Path("/dashboards/garmin.yaml").read_text())[
+            "views"
+        ]:
+            for card in view["cards"]:
+                if card["type"] == "markdown":
+                    rendered = Template(card["content"], hass).async_render(
+                        parse_result=False, strict=True
+                    )
+                    assert rendered.strip(), card["title"]
+        from homeassistant.util import dt as dt_util
+
+        for label, hours in (("2026-03-29", 23), ("2026-10-25", 25)):
+            start, end = garmin_archive.bounds(label, dt_util.get_default_time_zone())
+            assert (end - start).total_seconds() == 3600 * hours
         original_read = garmin_archive.read
 
-        async def late_sync(*args):
-            payload = await original_read(*args)
-            if args[-1] == "history":
-                payload["days"][0]["metrics"]["steps_today"] += 100
-            return payload
+        await settled()
+        full = await original_read(hass, entry.data, "history?cursor=")
+        rows = full["days"]
 
-        entry = result["result"]
+        async def late_sync(*args):
+            if args[-1].startswith("history"):
+                return full
+            return await original_read(*args)
+
+        def readings(key, field):
+            with sqlite3.connect(root / "home-assistant_v2.db") as db:
+                return [
+                    r[0]
+                    for r in db.execute(
+                        f"""SELECT {field} FROM statistics s JOIN statistics_meta m ON m.id=s.metadata_id
+                    WHERE m.statistic_id=? AND {field} IS NOT NULL ORDER BY s.start_ts""",
+                        ("garmin_archive:" + key,),
+                    )
+                ]
+
+        async def sync():
+            await entry.runtime_data.async_refresh()
+            await settled()
+
         with patch.object(garmin_archive, "read", late_sync):
-            await entry.runtime_data.async_refresh()
-            await get_instance(hass).async_block_till_done()
+            rows[0]["metrics"]["steps_today"] += 100
+            rows[1]["metrics"]["average_stress_asleep"] = 12
+            await sync()
             assert await asyncio.to_thread(counts) == (6, 12403)
-            await entry.runtime_data.async_refresh()
+            await sync()
             assert await asyncio.to_thread(counts) == (6, 12403)
+            assert 12 in await asyncio.to_thread(
+                readings, "average_stress_asleep", "mean"
+            )
+            del rows[1]["metrics"]["average_stress_asleep"]
+            del rows[1]["metrics"]["steps_today"]
+            await sync()
+            assert await asyncio.to_thread(readings, "steps_today", "sum") == [
+                0,
+                4200,
+                4200,
+                8302,
+            ]
+            assert 12 not in await asyncio.to_thread(
+                readings, "average_stress_asleep", "mean"
+            )
+            rows[0]["metrics"] = None
+            await sync()
+            assert await asyncio.to_thread(readings, "steps_today", "sum") == [0, 4102]
+
+        async def timeout(*args):
+            if args[-1].startswith("history"):
+                raise TimeoutError
+            return await original_read(*args)
+
+        with patch.object(garmin_archive, "read", timeout):
+            await entry.runtime_data.async_refresh()
+            await entry.runtime_data.history_task
+            assert entry.runtime_data.publication()["history_status"] == "Wiederholung"
+            assert float(hass.states.get("sensor.garmin_steps_today").state) == 4103
+        assert not garmin_archive.selected({"profile": "archive"})
+        assert not garmin_archive.selected({"profile": "minimal"})
+        assert "overnight_hrv" not in garmin_archive.selected({"profile": "household"})
+        assert "sleep_hours" not in garmin_archive.selected(
+            {"exclude": ["sleep_hours"]}
+        )
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        assert flow["type"] == "form"
+        await hass.config_entries.options.async_configure(
+            flow["flow_id"], user_input={"profile": "household", "environment": False}
+        )
+        await hass.async_block_till_done()
+        await settled()
+        assert "overnight_hrv" not in entry.runtime_data.data["metrics"]
+        assert await asyncio.to_thread(counts) == (6, 12303)
+        print(
+            "Verified withdrawals, cumulative corrections, timeout isolation and publication profile reload."
+        )
         print(
             "Verified native entities, exact historic step sum, and idempotent config-entry reload in Home Assistant."
         )

@@ -24,8 +24,9 @@ from observations import (
     timestamp,
 )
 from psycopg.types.json import Jsonb
+from schedule import cadence
 
-from archive import ZONE, connect, number
+from archive import ZONE, connect, mark, number
 
 
 def objects(payload):
@@ -346,7 +347,7 @@ def records(db, read, day):
 def workout_evidence(db, read, day):
     # One original per previously archived sport proves which detailed fields the API serves.
     for uid, own in db.execute("""SELECT DISTINCT ON (sport_group) garmin_id,day
-            FROM workout WHERE garmin_id IS NOT NULL ORDER BY sport_group,day DESC,id DESC""").fetchall():
+            FROM workout WHERE active AND priority<2 AND garmin_id IS NOT NULL ORDER BY sport_group,day DESC,id DESC""").fetchall():
         if db.execute("SELECT 1 FROM api_workout_check WHERE id=%s", (uid,)).fetchone():
             continue
         blob = optional_detail(
@@ -432,7 +433,7 @@ ACCOUNT = {
 }
 
 
-def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None):
+def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None, recent=None):
     def read(method, *args):
         pause(1)
         data = getattr(client, method)(*args)
@@ -467,8 +468,8 @@ def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None):
         }
     now = datetime.now(UTC)
     jobs = [(today, k, v) for k, v in ACCOUNT.items()]
-    for offset in range(3):
-        jobs.extend((today - timedelta(days=offset), k, v) for k, v in DATED.items())
+    for day in recent or [today - timedelta(days=i) for i in range(3)]:
+        jobs.extend((day, k, v) for k, v in DATED.items())
     jobs.extend(
         (d, k, DATED[k])
         for k, d in seeds.items()
@@ -486,14 +487,21 @@ def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None):
     for day, family, handler in jobs:
         last, prior = checks.get((day, family), (None, ""))
         if last and (
-            (day < today - timedelta(days=2) and not prior.startswith("Wiederholung"))
-            or now - last < timedelta(hours=6 if family in ACCOUNT else 1)
+            (day < today - timedelta(days=30) and not prior.startswith("Wiederholung"))
+            or now - last
+            < (
+                timedelta(days=1)
+                if family in ACCOUNT
+                else max(timedelta(hours=1), cadence((today - day).days))
+            )
         ):
             continue
         with connect() as db:
             try:
                 with db.transaction():
-                    handler(db, read, day)
+                    fetched = handler(db, read, day)
+                    if family == "wellness_fit" and fetched and day == today:
+                        mark(db, "last_detail", datetime.now(UTC).isoformat())
                 outcome = "abgefragt"
             except (
                 GarminConnectAuthenticationError,
@@ -502,7 +510,7 @@ def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None):
                 status = http_status(err) or (
                     401 if isinstance(err, GarminConnectAuthenticationError) else None
                 )
-                if status == 429:
+                if status in (401, 429):
                     raise
                 outcome = (
                     "HTTP " + str(status)
@@ -524,5 +532,5 @@ def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None):
                 (day, family, outcome),
             )
         count += 1
-        if count >= 32:
+        if count >= (12 if recent else 32):
             break

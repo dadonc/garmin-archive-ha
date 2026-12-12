@@ -1,0 +1,177 @@
+"""Publish consistent, resumable history and non-sensitive operational diagnostics."""
+
+import json
+import shutil
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+MIB = 1024**2
+
+
+def publish(db, today):
+    rev = db.execute("SELECT revision FROM history_head FOR UPDATE").fetchone()[0]
+    changed = db.execute(
+        """WITH fresh AS MATERIALIZED (
+        SELECT d.day,d.metrics || CASE WHEN w.day IS NULL THEN '{}'::jsonb ELSE
+            jsonb_build_object('_start',extract(epoch FROM w.started),'_end',extract(epoch FROM w.ended)) END metrics
+        FROM ha_daily d LEFT JOIN sleep_window w USING(day) WHERE d.day<%s
+    ), delta AS (
+        SELECT coalesce(f.day,h.day) AS day,f.metrics FROM fresh f FULL JOIN history_day h USING(day)
+        WHERE f.metrics IS DISTINCT FROM h.metrics
+    ) INSERT INTO history_day SELECT day,metrics,%s FROM delta
+    ON CONFLICT(day) DO UPDATE SET metrics=excluded.metrics,revision=excluded.revision""",
+        (today, rev + 1),
+    ).rowcount
+    if changed or not rev:
+        db.execute("UPDATE history_head SET revision=revision+1")
+    db.execute(
+        """INSERT INTO storage_day SELECT %s,pg_database_size(current_database())
+        ON CONFLICT(day) DO UPDATE SET bytes=excluded.bytes WHERE storage_day.bytes<>excluded.bytes""",
+        (today,),
+    )
+
+
+def history(db, cursor):
+    db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    generation, rev = db.execute(
+        "SELECT generation::text,revision FROM history_head"
+    ).fetchone()
+    if not rev:
+        return None
+    token, _, raw = cursor.partition(":")
+    old = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 18 else -1
+    full = token != generation or not 0 < old <= rev
+    rows = db.execute(
+        """SELECT day,metrics FROM history_day
+        WHERE (CASE WHEN %s THEN metrics IS NOT NULL ELSE revision>%s END) ORDER BY day""",
+        (full, old),
+    )
+    return {
+        "cursor": f"{generation}:{rev}",
+        "full": full,
+        "days": [{"day": str(day), "metrics": metrics} for day, metrics in rows],
+    }
+
+
+def budget():
+    total, _, free = shutil.disk_usage("/data")
+    return free, max(256 * MIB, min(total // 4, 8 * 1024**3))
+
+
+def prune_uploads(directory, now, completed):
+    """Keep the selected ZIP and one previous version, with a grace period for new uploads."""
+    current = directory / "current"
+    if not current.is_symlink() or not current.exists():
+        return
+    selected = current.readlink()
+    if selected.is_absolute() or selected.parent != Path("."):
+        return
+    others = sorted(
+        (
+            f
+            for f in directory.glob("*.zip")
+            if not f.is_symlink()
+            and f.is_file()
+            and Path(f.name) != selected
+            and len(f.stem) == 64
+            and all(c in "0123456789abcdef" for c in f.stem)
+        ),
+        key=lambda f: f.stat().st_ctime,
+        reverse=True,
+    )
+    for f in others[1:]:
+        if (
+            f.stem in completed
+            and now - f.stat().st_ctime > 7 * 86400
+            and current.readlink() == selected
+        ):
+            f.unlink(missing_ok=True)
+
+
+def diagnostics(db, today):
+    free, reserve = budget()
+    status = dict(
+        db.execute("""SELECT key,value FROM archive_status WHERE key IN
+        ('last_sync','import_status','last_connection','last_daily','last_detail','pending_days',
+         'export_result','future_sample','monitoring_clock_v1','last_error')""")
+    )
+    status["pending_days"] = int(status.get("pending_days", 0))
+    measure = db.execute("""SELECT max(stamp) FROM sample WHERE metric IN ('heart_rate','stress','body_battery','respiration','spo2','monitoring_steps')
+             AND stamp<=now()""").fetchone()[0]
+    status["last_watch"] = measure.isoformat() if measure else None
+    issues = db.execute(
+        """SELECT array_agg(DISTINCT family ORDER BY family) FROM (
+        SELECT family FROM sync_issue UNION ALL
+        SELECT family FROM family_check WHERE day>=%s AND (result LIKE 'Wiederholung%%' OR result LIKE 'Format%%' OR result IN ('HTTP 401','HTTP 403','HTTP 400'))
+        UNION ALL SELECT 'workout' FROM workout_download WHERE problem IS NOT NULL
+        UNION ALL SELECT 'stress' FROM stress_day WHERE day>=%s AND result IN ('Abruf fehlgeschlagen','Quelldaten prüfen')
+        UNION ALL SELECT 'comparison' FROM api_field_check WHERE result LIKE 'Abruf%%fehlgeschlagen'
+    ) x""",
+        (today - timedelta(days=30), today - timedelta(days=30)),
+    ).fetchone()[0]
+    status["problems"] = issues or []
+
+    export = status.pop("export_result", "{}")
+    try:
+        problems = any(
+            k.startswith("unreadable") and v for k, v in json.loads(export).items()
+        )
+    except (ValueError, AttributeError):
+        problems = True
+    if problems:
+        status["problems"].append("Export")
+    if status.get("future_sample"):
+        status["problems"].append("FIT-Zeitstempel")
+    status["failed_sources"] = len(status["problems"])
+    status["queued_workouts"] = db.execute(
+        "SELECT count(*) FROM workout_download"
+    ).fetchone()[0]
+    status["database_mb"] = round(
+        db.execute("SELECT pg_database_size(current_database())").fetchone()[0] / MIB, 1
+    )
+    growth = db.execute(
+        """SELECT (b.bytes-a.bytes)::float8/(b.day-a.day) FROM storage_day a,storage_day b
+        WHERE b.day=%s AND a.day BETWEEN b.day-30 AND b.day-1 ORDER BY a.day LIMIT 1""",
+        (today,),
+    ).fetchone()
+    status["growth_mb"] = round(growth[0] / MIB, 2) if growth else None
+    status["free_gb"] = round(free / 1024**3, 2)
+    status["reserve_gb"] = round(reserve / 1024**3, 2)
+    status["storage_state"] = (
+        "Reserve unterschritten"
+        if free < reserve
+        else "Vor Update Platz prüfen"
+        if free - reserve < 2 * 1024**3
+        else "OK"
+    )
+    raw = status.get("import_status", "")
+    if "Anmeldung" in raw or "Authentication" in raw:
+        health = "Anmeldung erforderlich"
+    elif free < reserve:
+        health = "Speicher prüfen"
+    elif raw.startswith("Wiederholung") or status.get("last_error"):
+        health = "Fehler"
+    elif status["failed_sources"]:
+        health = "Teilweise synchronisiert"
+    elif (
+        raw.startswith("Import") or status["pending_days"] or status["queued_workouts"]
+    ):
+        health = "Import läuft"
+    elif raw.startswith("Synchronisiere"):
+        health = raw
+    elif not status.get("last_connection") or datetime.now(
+        UTC
+    ) - datetime.fromisoformat(status["last_connection"]) > timedelta(hours=2):
+        health = "Verbindung prüfen"
+    elif not status.get("last_daily") or datetime.now(UTC) - datetime.fromisoformat(
+        status["last_daily"]
+    ) > timedelta(hours=2):
+        health = "Tagesdaten fehlen"
+    elif not measure or datetime.now(UTC) - measure > timedelta(hours=3):
+        health = "Warte auf Uhr"
+    else:
+        health = "Aktuell"
+    status["health"] = health
+    if health != "Aktuell" and raw == "Aktuell":
+        status["import_status"] = health
+    return status

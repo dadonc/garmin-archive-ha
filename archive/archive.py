@@ -53,6 +53,13 @@ def initialize():
             )
         repair_api_sources(db)
         if db.execute(
+            "INSERT INTO archive_status VALUES('sleep_windows_v1','1') ON CONFLICT DO NOTHING RETURNING key"
+        ).fetchone():
+            for day, doc in db.execute(
+                "SELECT day,document FROM source_record WHERE family='sleep' ORDER BY day,digest"
+            ).fetchall():
+                save_window(db, day, doc, "export")
+        if db.execute(
             "INSERT INTO archive_status VALUES('reference_reader_revision','2') ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE archive_status.value<>excluded.value RETURNING key"
         ).fetchone():
             db.execute("""INSERT INTO hydration_recheck SELECT DISTINCT day FROM summary_event
@@ -207,9 +214,34 @@ def sleep_seconds(record):
     )
 
 
+def save_window(db, day, record, source):
+    if (
+        not day
+        or not record.get("sleepStartTimestampGMT")
+        or not record.get("sleepEndTimestampGMT")
+    ):
+        return
+    try:
+        start, end = (
+            timestamp(record[f"sleep{k}TimestampGMT"]) for k in ("Start", "End")
+        )
+    except (ValueError, TypeError, OverflowError, OSError):
+        return
+    if 0 < (end - start).total_seconds() <= 86400:
+        db.execute(
+            """INSERT INTO sleep_window VALUES(%s,%s,%s,%s)
+          ON CONFLICT(day) DO UPDATE SET started=excluded.started,ended=excluded.ended,priority=excluded.priority
+          WHERE sleep_window.priority<=excluded.priority AND
+          (sleep_window.started,sleep_window.ended,sleep_window.priority) IS DISTINCT FROM
+          (excluded.started,excluded.ended,excluded.priority)""",
+            (day, start, end, int(source == "cloud")),
+        )
+
+
 def sleep(db, record, source, audit=None):
     day = local_day(record, "sleep")
     observe(db, "sleep", record, day, observation_time(record, day), source, audit)
+    save_window(db, day, record, source)
     seconds = sleep_seconds(record)
     scores = record.get("sleepScores") or {}
     score = (scores.get("overall") or {}).get(
@@ -263,14 +295,21 @@ def workout(db, uid, start, day, sport, seconds, meters, source):
     if row:
         db.execute(
             """UPDATE workout SET garmin_id=coalesce(garmin_id,%s),
+            started=CASE WHEN priority<=%s THEN %s ELSE started END,
+            active=CASE WHEN %s=2 THEN true ELSE active END,
+            missing_since=CASE WHEN %s=2 THEN NULL ELSE missing_since END,
             day=CASE WHEN priority<=%s THEN %s ELSE day END,
             sport=CASE WHEN priority<=%s THEN %s ELSE sport END,
             sport_group=CASE WHEN priority<=%s THEN %s ELSE sport_group END,
             seconds=CASE WHEN priority<=%s THEN coalesce(%s,seconds) ELSE seconds END,
-            meters=CASE WHEN priority<=%s THEN coalesce(%s,meters) ELSE meters END,
+            meters=CASE WHEN %s=2 THEN %s::float8 WHEN priority<=%s THEN coalesce(%s,meters) ELSE meters END,
             priority=greatest(priority,%s) WHERE id=%s""",
             (
                 str(uid) if uid is not None else None,
+                priority,
+                start,
+                priority,
+                priority,
                 priority,
                 day,
                 priority,
@@ -279,6 +318,8 @@ def workout(db, uid, start, day, sport, seconds, meters, source):
                 sport_group(sport),
                 priority,
                 seconds,
+                priority,
+                meters,
                 priority,
                 meters,
                 priority,
