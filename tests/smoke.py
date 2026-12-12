@@ -43,6 +43,16 @@ def run():
         b"{}",
     )
     setup = request("8099/setup", OWNER).decode()
+    assert "setup?size=" in setup and "Update-Puffer" in setup
+    denied("8099/setup?size=1024", {}, 403)
+    for bad in ("-1", "", "junk", "1073741825"):
+        denied("8099/setup?size=" + bad, OWNER, 413)
+    plan = json.loads(request("8099/setup?size=8192", OWNER))
+    assert plan["ok"] and plan["buffer"] == plan["nested"] == 8192
+    assert (
+        plan["margin"]
+        == plan["free"] - plan["required"] - plan["reserve"] - plan["update"]
+    )
     denied("8098/upload", {}, 404, b"private")
     denied(
         "8099/upload",

@@ -935,7 +935,114 @@ def reliability():
         print(
             "Verified source clocks, ambiguous devices, missing sync metadata, sampled disk pressure and forecast thresholds."
         )
+        from capacity import (
+            SCRATCH,
+            SpaceShortage,
+            estimate,
+            import_slot,
+            inspect_export,
+        )
+
+        trial = estimate(10 * MIB, 12 * GIB, 7 * GIB, 2 * GIB)
+        assert trial["required"] == (30 + 256) * MIB + SCRATCH
+        assert not estimate(10 * MIB, 9 * GIB, 7 * GIB, 2 * GIB)["ok"]
+        assert (
+            estimate(10 * MIB, 9 * GIB + trial["required"], 7 * GIB, 2 * GIB)["margin"]
+            == 0
+        )
+
+        def zip_bytes(name, data):
+            mem = io.BytesIO()
+            with zipfile.ZipFile(mem, "w") as testzip:
+                testzip.writestr(name, data)
+            return mem.getvalue()
+
+        inner = zip_bytes("demo.fit", bytes(2048))
+        outer = zip_bytes("nested.zip", inner)
+        layered = io.BytesIO(zip_bytes("outer.zip", outer))
+        plan = inspect_export(layered, SCRATCH)
+        assert (
+            plan["nested"] == len(inner) + len(outer) and plan["database"] == 256 * MIB
+        )
+        with patch(
+            "capacity.budget", return_value=(SCRATCH + 256 * MIB + len(outer) - 1, 0)
+        ):
+            try:
+                inspect_export(layered, SCRATCH)
+            except SpaceShortage:
+                pass
+            else:
+                raise AssertionError("nested staging should be blocked")
+        with import_slot():
+            try:
+                with import_slot():
+                    raise AssertionError("overlapping upload should be blocked")
+            except BlockingIOError:
+                pass
+        from unittest.mock import Mock
+
+        from server import NONCE, Handler
+
+        # A ZIP that passed the initial estimate can still be too large once staged.
+        with tempfile.TemporaryDirectory() as root:
+            pointer = Path(root) / "current"
+            pointer.symlink_to("previous.zip")
+            raw = layered.getvalue()
+            request = Mock(
+                headers={"Content-Length": str(len(raw)), "X-Garmin-Nonce": NONCE},
+                rfile=io.BytesIO(raw),
+            )
+            with (
+                patch("server.IMPORTS", root),
+                patch("server.limits", return_value=(10 * GIB, 5 * GIB, 2 * GIB)),
+                patch("capacity.budget", return_value=(7 * GIB, 5 * GIB)),
+            ):
+                Handler.receive_export(request)
+            request.send_error.assert_called_once_with(507)
+            assert list(Path(root).iterdir()) == [
+                pointer
+            ] and pointer.readlink() == Path("previous.zip")
+        print(
+            "Verified upload estimates, nested ZIP capacity, exclusive staging and preservation on rejection."
+        )
+        assert sync_reason(state, now) == "unknown_upload"
+        stamp = now.isoformat()
+        state["clocks"] = {
+            "checked": stamp,
+            "upload": old,
+            "daily_sync": old,
+            "account_sync": stamp,
+        }
         assert sync_reason(state, now) == "watch"
+        assert (
+            sync_reason(dict(state, clocks={"checked": old, "upload": old}), now)
+            == "unknown_upload"
+        )
+        state["clocks"]["upload"] = stamp
+        assert sync_reason(state, now) == "summary"
+        state["clocks"]["daily_sync"] = stamp
+        assert sync_reason(state, now) == "measurements"
+        assert sync_reason(dict(state, last_watch=stamp), now) == "ok"
+        assert sync_reason(dict(state, today_failed=True), now) == "daily"
+        with db.transaction(force_rollback=True):
+            db.execute("DELETE FROM sync_issue WHERE family='daily'")
+            db.execute(
+                "INSERT INTO sync_issue(day,family,problem) VALUES(%s,'daily','timeout')",
+                (today - timedelta(days=12),),
+            )
+            issue = diagnostics(db, today)
+            assert issue["past_failures"] == 1 and not issue["today_failed"]
+            assert (
+                sync_reason(
+                    dict(state, last_watch=stamp, problems=issue["problems"]), now
+                )
+                == "ok"
+            )
+            db.execute(
+                "INSERT INTO sync_issue(day,family,problem) VALUES(%s,'daily','timeout')",
+                (today,),
+            )
+            assert diagnostics(db, today)["today_failed"]
         assert sync_reason(dict(state, last_connection=old), now) == "cloud"
         assert sync_reason(dict(state, last_daily=old), now) == "daily"
         assert (

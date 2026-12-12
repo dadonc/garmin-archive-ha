@@ -1,10 +1,10 @@
 """Publish consistent, resumable history and non-sensitive operational diagnostics."""
 
 import json
-import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from capacity import budget
 from diagnostics import coverage_checks, forecast, signal_times
 from integrity import inventory
 
@@ -54,11 +54,6 @@ def history(db, cursor):
         "full": full,
         "days": [{"day": str(day), "metrics": metrics} for day, metrics in rows],
     }
-
-
-def budget():
-    total, _, free = shutil.disk_usage("/data")
-    return free, max(256 * MIB, min(total // 4, 8 * 1024**3))
 
 
 def prune_uploads(directory, now, completed):
@@ -111,14 +106,31 @@ def sync_reason(status, now):
     if old("last_connection", 120):
         return "cloud"
     if (
-        "daily" in status.get("problems", [])
+        status.get("today_failed")
         or not status.get("last_daily")
         or old("last_daily", 120)
     ):
         return "daily"
     if not status.get("last_watch"):
         return "waiting"
-    return "watch" if old("last_watch", 180) else "ok"
+    if not old("last_watch", 180):
+        return "ok"
+    clocks = status.get("clocks", {})
+    checked = clocks.get("checked")
+    if not checked or now - datetime.fromisoformat(checked) > timedelta(hours=2):
+        return "unknown_upload"
+    upload = clocks.get("upload")
+    summary = clocks.get("daily_sync")
+    # Account sync alone may refer to another device. Allow for provider lag.
+    if not upload:
+        return "unknown_upload"
+    uploaded = datetime.fromisoformat(upload)
+    grace = timedelta(hours=1)
+    if uploaded <= datetime.fromisoformat(status["last_watch"]) + grace:
+        return "watch"
+    if summary and uploaded > datetime.fromisoformat(summary) + grace:
+        return "summary"
+    return "measurements"
 
 
 def diagnostics(db, today):
@@ -151,6 +163,11 @@ def diagnostics(db, today):
     status["last_device_sync"] = clocks.get("account_sync")
     status["last_summary_sync"] = clocks.get("daily_sync")
     status["coverage_checks"] = coverage_checks(db, today)
+    status["today_failed"], status["past_failures"] = db.execute(
+        """SELECT count(*) FILTER (WHERE day=%s)>0, count(*) FILTER (WHERE day<%s)
+           FROM sync_issue WHERE family='daily'""",
+        (today, today),
+    ).fetchone()
     issues = db.execute(
         """SELECT array_agg(DISTINCT family ORDER BY family) FROM (
         SELECT family FROM sync_issue UNION ALL
@@ -259,6 +276,12 @@ def diagnostics(db, today):
         health = "Warte auf Daten"
     elif reason == "watch":
         health = "Warte auf Uhr"
+    elif reason == "measurements":
+        health = "Messwerte ausstehend"
+    elif reason == "summary":
+        health = "Tagesbericht verzögert"
+    elif reason == "unknown_upload":
+        health = "Geräteupload unbekannt"
     else:
         health = "Aktuell"
     status["health"] = health

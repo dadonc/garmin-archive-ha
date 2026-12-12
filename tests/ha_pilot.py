@@ -109,6 +109,8 @@ async def run(root):
         ]:
             for card in view["cards"]:
                 if card["type"] == "markdown":
+                    if card["title"] == "Korrekturen":
+                        corrections_template = Template(card["content"], hass)
                     rendered = Template(card["content"], hass).async_render(
                         parse_result=False, strict=True
                     )
@@ -327,8 +329,14 @@ async def run(root):
             alerts.check(hass, status, 12, True)
             alerts.check(hass, status, 12, True)
             assert create.call_count == 1 and "Uhr prüfen" in create.call_args.args[2]
+            for reason in ("measurements", "summary", "unknown_upload"):
+                alerts.check(hass, {**status, "sync_reason": reason}, 12, True)
+                assert garmin_archive.STALE_HELP[reason] in create.call_args.args[1]
+                assert create.call_args.args[2].endswith(
+                    garmin_archive.SYNC_LABELS[reason]
+                )
             for i, reason in enumerate(
-                ("cloud", "collector", "login", "daily", "app"), start=1
+                ("cloud", "collector", "login", "daily", "app"), start=4
             ):
                 payload = {**status, "sync_reason": reason} if reason != "app" else None
                 alerts.check(hass, payload, 12, True)
@@ -429,6 +437,7 @@ async def run(root):
             await settled()
 
         with patch.object(garmin_archive, "read", late_sync):
+            assert not entry.runtime_data.publication()["corrections"]["rows"]
             full["days"] = rows[-1:]
             await entry.runtime_data.async_refresh()
             await entry.runtime_data.history_task
@@ -442,7 +451,19 @@ async def run(root):
             rows[1]["metrics"]["average_stress_asleep"] = 12
             await sync()
             assert await asyncio.to_thread(counts) == (6, 12403)
+            changed = hass.states.get("sensor.garmin_corrections").attributes["rows"]
+            assert any(
+                r["day"] == rows[0]["day"]
+                and r["before"] == 4100
+                and r["after"] == 4200
+                and r["stamp"]
+                for r in changed
+            )
             await sync()
+            assert (
+                hass.states.get("sensor.garmin_corrections").attributes["rows"]
+                == changed
+            )
             assert await asyncio.to_thread(counts) == (6, 12403)
             assert 12 in await asyncio.to_thread(
                 readings, "average_stress_asleep", "mean"
@@ -450,6 +471,14 @@ async def run(root):
             del rows[1]["metrics"]["average_stress_asleep"]
             del rows[1]["metrics"]["steps_today"]
             await sync()
+            result = corrections_template.async_render(parse_result=False, strict=True)
+            assert "4101 → –" in result and "4100 → 4200" in result, result
+            assert any(
+                r["day"] == rows[1]["day"]
+                and r["before"] == 4101
+                and r["after"] is None
+                for r in entry.runtime_data.publication()["corrections"]["rows"]
+            )
             assert await asyncio.to_thread(readings, "steps_today", "sum") == [
                 0,
                 4200,
@@ -468,11 +497,37 @@ async def run(root):
                 raise TimeoutError
             return await original_read(*args)
 
-        with patch.object(garmin_archive, "read", timeout):
-            await entry.runtime_data.async_refresh()
-            await entry.runtime_data.history_task
-            assert entry.runtime_data.publication()["history_status"] == "Wiederholung"
-            assert float(hass.states.get("sensor.garmin_steps_today").state) == 4103
+        with (
+            patch.object(
+                garmin_archive.persistent_notification, "async_create"
+            ) as create,
+            patch.object(
+                garmin_archive.persistent_notification, "async_dismiss"
+            ) as dismiss,
+        ):
+            last_ok = entry.runtime_data.publication()["last_success"]
+            with patch.object(garmin_archive, "read", timeout):
+                for n in range(1, 5):
+                    await entry.runtime_data.async_refresh()
+                    await entry.runtime_data.history_task
+                    state = entry.runtime_data.publication()
+                    assert (
+                        state["history_status"] == "Wiederholung"
+                        and state["failures"] == n
+                    )
+                    assert state["last_success"] == last_ok and state["last_import"]
+                    assert create.call_count == int(n >= 3)
+                    assert (
+                        float(hass.states.get("sensor.garmin_steps_today").state)
+                        == 4103
+                    )
+            assert create.call_args.args[3] == "garmin_archive_history"
+            await sync()
+            dismiss.assert_any_call(hass, "garmin_archive_history")
+            assert (
+                hass.states.get("sensor.garmin_history_status").attributes["failures"]
+                == 0
+            )
         assert not garmin_archive.selected({"profile": "archive"})
         assert not garmin_archive.selected({"profile": "minimal"})
         assert "overnight_hrv" not in garmin_archive.selected({"profile": "household"})
@@ -508,6 +563,10 @@ async def run(root):
             )
         ), hidden
         assert not entry.runtime_data.publication()["week"]
+        private_log = hass.states.get("sensor.garmin_corrections")
+        assert private_log is None or (
+            private_log.state == "unavailable" and "rows" not in private_log.attributes
+        )
         private = entry.runtime_data.publication()["trends"]
         assert (
             not private["milestones"]

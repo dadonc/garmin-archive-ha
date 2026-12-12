@@ -248,7 +248,16 @@ SYNC_LABELS = {
     "daily": "Tagesdaten fehlen",
     "waiting": "Warte auf Daten",
     "watch": "Warte auf Uhr",
+    "unknown_upload": "Geräteupload unbekannt",
+    "measurements": "Messwerte ausstehend",
+    "summary": "Tagesbericht verzögert",
     "ok": "Aktuell",
+}
+STALE_HELP = {
+    "watch": "Uhr prüfen. Der letzte Geräteupload liegt ebenfalls zurück. Bei getragener Uhr die Synchronisierung in Garmin Connect prüfen.",
+    "unknown_upload": "Der Zeitpunkt des Geräteuploads ist unbekannt. Die Kontosynchronisierung kann von einem anderen Gerät stammen.",
+    "measurements": "Es gibt einen neueren Geräteupload. In Garmin Connect prüfen, ob er neue Messwerte enthält.",
+    "summary": "Der Tagesbericht ist älter als der Geräteupload. Den nächsten Abgleich mit Garmin Connect abwarten.",
 }
 SYNC_HELP = {
     "app": "Home Assistant erhält keine Antwort vom Archiv. App-Status und lokale Verbindung prüfen.",
@@ -299,7 +308,7 @@ class ArchiveAlerts:
             overdue = False
             if (
                 hours
-                and reason in ("ok", "watch")
+                and (reason in STALE_HELP or reason == "ok")
                 and status
                 and status.get("last_watch")
             ):
@@ -310,9 +319,12 @@ class ArchiveAlerts:
             self.update(
                 hass,
                 "watch",
-                ("watch", hours) if overdue else None,
-                "Uhr prüfen",
-                f"Seit mindestens {hours} Stunden fehlen neue Messwerte der Uhr. Garmin Connect und der Tagesabruf sind erreichbar. Bitte die Synchronisierung der Uhr prüfen.",
+                (reason, hours) if overdue else None,
+                "Uhr prüfen"
+                if reason == "watch"
+                else SYNC_LABELS.get(reason, "Messwerte prüfen"),
+                f"Seit mindestens {hours} Stunden fehlen neue Messwerte. "
+                + STALE_HELP.get(reason, ""),
             )
         if status is None:
             return
@@ -350,6 +362,29 @@ class ArchiveCoordinator(DataUpdateCoordinator[dict]):
     history_task: asyncio.Task | None = None
 
 
+def recent_changes(cache, days, allowed, today, stamp):
+    """Compare accepted daily snapshots, excluding new days and profile changes."""
+    if not cache.get("days") or cache.get("keys") != sorted(allowed):
+        return []
+    before = cache["days"]
+    limit = 12
+    records = []
+    numeric = allowed - TEXT
+    cutoff = cache.get("through", max(before))
+    for label in sorted(before.keys() | days.keys(), reverse=True):
+        if label > cutoff or label >= str(today):
+            continue
+        old, new = before.get(label, {}), days.get(label, {})
+        if old == new:
+            continue
+        for key in sorted((old.keys() | new.keys()) & numeric):
+            if old.get(key) != new.get(key):
+                records.append([label, key, old.get(key), new.get(key), stamp])
+                if len(records) >= limit:
+                    return records
+    return (records + cache.get("changes", []))[:limit]
+
+
 async def async_setup_entry(hass, entry):
     allowed = selected(entry.options)
     store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
@@ -359,6 +394,11 @@ async def async_setup_entry(hass, entry):
     alert_hours = int(entry.options.get("watch_hours", "12"))
     enabled = entry.options.get("profile") != "archive"
     last = {"history_status": "Ausstehend" if allowed else "Deaktiviert"}
+    personal = entry.options.get("profile", "personal") == "personal"
+    failures = 0
+    last_import = cache.get("last_import") if allowed else None
+    if not allowed:
+        alerts.update(hass, "history", None)
 
     lock = asyncio.Lock()
     audited = None
@@ -369,7 +409,7 @@ async def async_setup_entry(hass, entry):
         coordinator.async_update_listeners()
 
     async def reconcile_locked(current, rebuild):
-        nonlocal cache, last, audited
+        nonlocal cache, last, audited, failures, last_import
         try:
             today = date.fromisoformat(current["day"])
             zone = dt_util.get_default_time_zone()
@@ -435,18 +475,46 @@ async def async_setup_entry(hass, entry):
                 zone,
                 allowed,
             )
+            stamp = datetime.now(UTC).isoformat()
+            changes = (
+                recent_changes(cache, days, allowed, today, stamp) if personal else []
+            )
             updated = {
                 "keys": sorted(allowed),
                 "days": days,
                 "cursor": history["cursor"],
                 "nights": nights,
+                "through": str(today - timedelta(days=1)),
+                "changes": changes,
+                "last_import": stamp
+                if not last_import or days != previous or not same
+                else last_import,
             }
             if updated != cache:
                 await store.async_save(updated)
                 cache = updated
+            last_import = updated["last_import"]
+            failures = 0
+            alerts.update(hass, "history", None)
             weekly = insights.pop("week")
             last = {
                 "history_status": "Aktuell",
+                "last_success": stamp,
+                "last_import": last_import,
+                "corrections": {
+                    "rows": [
+                        {
+                            "day": day,
+                            "name": METRICS[k][0],
+                            "unit": METRICS[k][1] or "",
+                            "before": a,
+                            "after": b,
+                            "stamp": t,
+                        }
+                        for day, k, a, b, t in changes
+                        if k in allowed
+                    ]
+                },
                 "week": weekly
                 if entry.options.get("profile", "personal") == "personal"
                 else {},
@@ -457,9 +525,11 @@ async def async_setup_entry(hass, entry):
             }
             persistent_notification.async_dismiss(hass, "garmin_archive_recovery")
         except UnsafeWithdrawal:
+            failures = 0
+            alerts.update(hass, "history", None)
             if last["history_status"] == "Wiederherstellung prüfen":
                 return
-            last = {"history_status": "Wiederherstellung prüfen"}
+            last = {**last, "history_status": "Wiederherstellung prüfen", "failures": 0}
             persistent_notification.async_create(
                 hass,
                 "Das Archiv enthält deutlich weniger Daten. Die HA-Statistiken bleiben unverändert. Vollständigkeit des Archivs prüfen und danach die Statistiken neu aufbauen.",
@@ -468,7 +538,30 @@ async def async_setup_entry(hass, entry):
             )
         except Exception as err:  # noqa: BLE001 - isolate historical failures from current values
             _LOGGER.warning("Garmin history delayed (%s)", type(err).__name__)
-            last = {"history_status": "Wiederholung"}
+            failures += 1
+            last = {
+                **last,
+                "history_status": "Wiederholung",
+                "failures": failures,
+                "last_import": last_import,
+            }
+            if failures >= 3:
+                stamp = last.get("last_success") or last_import
+                when = (
+                    dt_util.as_local(datetime.fromisoformat(stamp)).strftime(
+                        "%d.%m.%Y um %H:%M"
+                    )
+                    if stamp
+                    else "unbekannt"
+                )
+                alerts.update(
+                    hass,
+                    "history",
+                    "delayed",
+                    "HA-Statistiken verzögert",
+                    f"Drei Abgleiche in Folge fehlgeschlagen. Letzter erfolgreicher Abgleich: {when}. "
+                    "Aktuelle Sensoren und historische Statistiken werden getrennt verarbeitet. Recorder und Archiv prüfen. Der nächste Versuch erfolgt automatisch.",
+                )
 
     async def rebuild_statistics():
         await reconcile(coordinator.data, rebuild=True)

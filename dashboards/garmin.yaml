@@ -574,11 +574,9 @@ views:
           {% if signals.get(key) %}{{ name }}　{{ as_local(as_datetime(signals[key])).strftime('%d.%m. %H:%M') }}  {{ '\n' -}}{% endif %}
           {% endfor %}
 
-          {% if is_state(id,'Warte auf Uhr') %}
-          {% set t = as_timestamp(states('sensor.garmin_last_watch'),0) %}
-          {% set u = as_timestamp(states('sensor.garmin_last_upload'),0) %}
-          {% if u > t + 3600 %}Der Upload ist neuer als die Messwerte. In Garmin Connect prüfen, ob neue Messungen vorliegen.{% else %}Letztes Signal liegt über drei Stunden zurück. Bei getragener Uhr die Synchronisierung in Garmin Connect prüfen.{% endif %}
-          {% else %}Die Kontosynchronisierung kann auch von einem anderen Gerät stammen.{% endif %}
+          **{{ states(id) }}**　{{ state_attr(id,'advice') or '' }}
+          {% set retries = state_attr(id,'past_failures') or 0 %}
+          {% if retries %}Ältere Tagesabfragen in Wiederholung · {{ retries }}. Der heutige Abruf wird getrennt bewertet.{% endif %}
       - type: markdown
         title: Integrität der Originaldateien
         content: |
@@ -599,9 +597,31 @@ views:
       - type: markdown
         title: Abgleich mit Home Assistant
         content: |
-          **Letzte vollständige Prüfung**　{{ state_attr('sensor.garmin_history_status','audit_day') or '–' }}
+          {% set id = 'sensor.garmin_history_status' %}
+          **{{ states(id) }}**{% if state_attr(id,'failures') %} · {{ state_attr(id,'failures') }} Fehlversuche in Folge{% endif %}
+
+          {% for key, name in [('last_success','Letzter erfolgreicher Abgleich'),('last_import','Letzter Datenimport')] %}
+          {% set t = as_datetime(state_attr(id,key),none) %}
+          {{ name }}　{{ as_local(t).strftime('%d.%m.%Y %H:%M') if t else '–' }}  {{ '\n' -}}
+          {% endfor %}
+          **Letzte vollständige Prüfung**　{{ state_attr(id,'audit_day') or '–' }}
 
           Beim Start und täglich. Bei einem unvollständigen Archiv bleibt der Löschschutz aktiv. Ein Neuaufbau kann einige Minuten dauern.
+      - type: markdown
+        title: Korrekturen
+        content: |
+          {% set id = 'sensor.garmin_corrections' %}
+          {% set rows = state_attr(id,'rows') or [] %}
+          {% if rows %}
+          {% for r in rows %}
+          {% set t = as_local(as_datetime(r.stamp)) %}
+          **{{ r.day[8:] }}.{{ r.day[5:7] }}.{{ r.day[:4] }} · {{ r.name }}**  {{ '\n' -}}
+          {{ r.before if r.before is not none else '–' }} → {{ r.after if r.after is not none else '–' }} {{ r.unit }} · erkannt am {{ t.strftime('%d.%m.%Y %H:%M') }}
+
+          {% endfor %}
+          Bis zu 12 Änderungen an bereits abgeglichenen Tagen. Ein Strich steht für einen fehlenden Wert.
+          {% elif is_state(id, 'Aktuell') %}Seit dem ersten Vergleich wurden keine Tageswerte geändert.
+          {% else %}Der Vergleich benötigt einen erfolgreichen Abgleich im persönlichen Profil.{% endif %}
       - type: button
         entity: button.garmin_rebuild_statistics
         name: Garmin-Statistiken neu aufbauen

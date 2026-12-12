@@ -8,6 +8,7 @@ import zipfile
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
+from capacity import IMPORTS, require_space
 from fit_records import SAMPLES, STAGE, SUMMARY, FitFile, audit_fit, detail_fields
 from fit_records import FitDecodeError as FitParseError
 from monitoring import timed_records
@@ -37,19 +38,20 @@ from archive import (
 )
 
 
-def members(zipped, prefix="", depth=0, fits=False):
+def members(zipped, prefix="", depth=0, fits=False, floor=0):
     for item in zipped.infolist():
         path = prefix + item.filename
         name = path.lower()
         if fits and depth < 2 and name.endswith(".zip"):
-            with zipped.open(item) as src, tempfile.TemporaryFile() as nested:
-                free = shutil.disk_usage(tempfile.gettempdir()).free
-                if item.file_size + 256 * 1024**2 > free:
-                    raise OSError("Insufficient temporary disk space for nested ZIP")
+            with (
+                zipped.open(item) as src,
+                tempfile.TemporaryFile(dir=IMPORTS) as nested,
+            ):
+                require_space(floor or 256 * 1024**2, item.file_size)
                 shutil.copyfileobj(src, nested, 1024 * 1024)
                 nested.seek(0)
                 with zipfile.ZipFile(nested) as child:
-                    yield from members(child, path + "!", depth + 1, True)
+                    yield from members(child, path + "!", depth + 1, True, floor)
         elif (fits and name.endswith(".fit")) or (not fits and name.endswith(".json")):
             with zipped.open(item) as src:
                 yield path, src
@@ -474,7 +476,7 @@ def import_json(db, src, kind, selected, audit):
             observe(db, kind, row, day, observation_time(row, day), "export", audit)
 
 
-def import_export(path, mode):
+def import_export(path, mode, *, floor=0):
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     dates, pilot, counts = inventory(path)
@@ -506,10 +508,12 @@ def import_export(path, mode):
         }
         db.commit()
         for fits in (False, True):
-            for name, src in members(zipped, fits=fits):
+            for name, src in members(zipped, fits=fits, floor=floor):
                 kind = "fit" if fits else json_kind(name)
                 if not kind or name in done:
                     continue
+                if floor:
+                    require_space(floor)
                 outcome = "ok"
                 audit = {}
                 try:

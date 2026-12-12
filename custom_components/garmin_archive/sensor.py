@@ -6,7 +6,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 
-from . import SYNC_LABELS, selected
+from . import STALE_HELP, SYNC_LABELS, selected
 from .insights import gain
 from .metrics import DOMAIN, LEGACY, METRICS, OCCASIONAL
 
@@ -48,6 +48,7 @@ EXTRA = {
     "insights": "Vergleiche",
     "trends": "Persönliche Trends",
     "week": "Wochenrückblick",
+    "corrections": "Korrekturen",
     "gaps": "Tage mit Lücken",
     "confirmed_sleep": "Letzte bestätigte Nacht",
     "goal_progress": "Schrittziel erreicht",
@@ -82,7 +83,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         if allowed:
             keys.update({"insights", "trends", "gaps"})
             if entry.options.get("profile", "personal") == "personal":
-                keys.add("week")
+                keys.update({"week", "corrections"})
         if "sleep_hours" in allowed:
             keys.add("confirmed_sleep")
         if {"step_goal", "steps_today"} <= allowed:
@@ -160,15 +161,20 @@ class ArchiveSensor(SensorEntity):
             self._attr_extra_state_attributes = {
                 "signals": data["status"].get("signals", {}),
                 "clocks": data["status"].get("clocks", {}),
+                "advice": STALE_HELP.get(data["status"].get("sync_reason")),
+                "past_failures": data["status"].get("past_failures", 0),
             }
         elif self.key == "history_status":
             value = publication["history_status"]
             self._attr_extra_state_attributes = {
-                "audit_day": publication.get("audit_day")
+                "audit_day": publication.get("audit_day"),
+                "last_success": publication.get("last_success"),
+                "last_import": publication.get("last_import"),
+                "failures": publication.get("failures", 0),
             }
         elif self.key == "integrity_status":
             self._attr_extra_state_attributes = data["status"].get("integrity", {})
-        elif self.key in ("insights", "trends", "week", "gaps"):
+        elif self.key in ("insights", "trends", "week", "gaps", "corrections"):
             value = publication["history_status"]
             self._attr_extra_state_attributes = publication.get(self.key, {})
         elif self.key == "confirmed_sleep":

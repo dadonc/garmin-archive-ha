@@ -19,5 +19,5 @@ COPY . /opt/archive/
 RUN python -m compileall -q /opt/archive && python -c "import collector, server"
 ENTRYPOINT ["python", "boot.py"]
 
-ARG APP_VERSION=0.7.1
+ARG APP_VERSION=0.8.0
 LABEL io.hass.type="app" io.hass.arch="aarch64" io.hass.version="${APP_VERSION}" org.opencontainers.image.source="https://github.com/dadonc/garmin-archive-ha"

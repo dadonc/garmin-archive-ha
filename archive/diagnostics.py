@@ -5,6 +5,7 @@ import time
 from datetime import UTC, datetime
 from statistics import median
 
+from capacity import update_buffer
 from connect_sources import http_status
 from garminconnect import GarminConnectTooManyRequestsError
 
@@ -154,7 +155,7 @@ def record_volume(db, today, free):
 def forecast(rows, free, reserve):
     """Median of pairwise daily rates resists short space spikes. Rows are date-ordered."""
     swing = max((hi - lo for _, _, lo, hi in rows), default=0)
-    buffer = max(2 * GIB, swing)
+    buffer = update_buffer(swing)
     margin = free - reserve - buffer
     result = {
         "buffer_short": margin < 0,

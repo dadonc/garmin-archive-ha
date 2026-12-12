@@ -15,15 +15,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from capacity import (
+    IMPORTS,
+    SCRATCH,
+    SpaceShortage,
+    estimate,
+    import_slot,
+    inspect_export,
+    limits,
+)
 from garminconnect import Garmin
 from metrics import METRICS, OCCASIONAL
-from publication import budget, diagnostics, history
+from publication import diagnostics, history
 
 from archive import ZONE, connect, projection
 
 NONCE = secrets.token_urlsafe(32)
 MFA = queue.Queue(maxsize=1)
-upload_lock = threading.Lock()
 login_lock = threading.Lock()
 login_status = "Bereit"
 
@@ -65,6 +73,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.server_port == 8097:
             if path.path != "/setup":
                 return self.send_error(404)
+            size = parse_qs(path.query, keep_blank_values=True).get("size")
+            if size:
+                raw = size[0]
+                if (
+                    not raw.isascii()
+                    or not raw.isdigit()
+                    or len(raw) > 10
+                    or not 0 < int(raw) <= 1024**3
+                ):
+                    return self.send_error(413)
+                return self.send(estimate(int(raw), *limits()))
             return self.send(
                 f"""<!doctype html><meta charset=utf-8><title>Garmin einrichten</title>
             <h1>Garmin einrichten</h1><p>{html.escape(login_status)}</p>
@@ -74,13 +93,47 @@ class Handler(BaseHTTPRequestHandler):
             <label>MFA-Code <input name=code autocomplete=one-time-code></label><button>Bestätigen</button></form>
             <p><a href="setup">Status aktualisieren</a></p>
             <h2>Historischer Import</h2><form id=upload><label>Garmin-Export <input required id=archive type=file accept=".zip"></label>
-            <button>Export importieren</button></form><p id=result role=status></p>
-            <script>document.getElementById("upload").onsubmit=async e=>{{
-                e.preventDefault(); const f=document.getElementById("archive").files[0];
-                const status=document.getElementById("result");status.textContent="Übertragung läuft …";
-                try {{const r=await fetch("upload",{{method:"POST",headers:{{"X-Garmin-Nonce":"{NONCE}"}},body:f}});
-                status.textContent=r.ok?"Export gespeichert. Fortschritt unter Datenabdeckung.":"Übertragung fehlgeschlagen ("+r.status+").";}}
-                catch {{status.textContent="Verbindung unterbrochen. Bitte erneut versuchen.";}}
+            <button id=submit-archive disabled>Export importieren</button></form>
+            <p id=plan role=status>ZIP auswählen, um den Platzbedarf vor dem Hochladen zu schätzen.</p>
+            <p id=result role=status></p>
+            <script>
+            const picker=document.getElementById("archive"), start=document.getElementById("submit-archive");
+            const plan=document.getElementById("plan"), result=document.getElementById("result");
+            const mb=n=>Math.ceil(n/1048576)+" MiB";
+            async function check(f) {{
+                start.disabled=true;
+                if(!f || !f.size || f.size>1073741824) {{plan.textContent="Bitte eine ZIP-Datei bis 1 GiB auswählen.";return false;}}
+                plan.textContent="Speicher wird geprüft …";
+                const r=await fetch("setup?size="+f.size,{{cache:"no-store"}});
+                if(!r.ok) throw Error();
+                const p=await r.json();
+                if(f!==picker.files[0]) return false;
+                plan.textContent="Geschätzt "+mb(p.required)+" zusätzlich (ZIP "+mb(p.size)+", Übertragung "+mb(p.buffer)+
+                    ", innere ZIPs "+mb(p.nested)+", Datenbank "+mb(p.database)+", temporär "+mb(p.scratch)+"). "+
+                    "Frei "+mb(p.free)+", Reserve "+mb(p.reserve)+", Update-Puffer "+mb(p.update)+". "+
+                    (p.ok?"Platz voraussichtlich ausreichend. Der Inhalt wird vor der Übernahme geprüft.":"Es fehlen "+mb(-p.margin)+". Kein Upload.");
+                return p.ok;
+            }}
+            picker.onchange=async()=>{{
+                result.textContent="";
+                const f=picker.files[0];
+                try {{if(await check(f)) start.disabled=false;}}
+                catch {{plan.textContent="Speicherprüfung fehlgeschlagen. Datei erneut auswählen.";}}
+            }};
+            document.getElementById("upload").onsubmit=async e=>{{
+                e.preventDefault(); const f=picker.files[0];
+                if(start.disabled)return;
+                picker.disabled=true;
+                try {{
+                    if(!await check(f))return;
+                    result.textContent="Übertragung und Inhaltsprüfung laufen …";
+                    const r=await fetch("upload",{{method:"POST",headers:{{"X-Garmin-Nonce":"{NONCE}"}},body:f}});
+                    result.textContent=r.ok?"Export gespeichert. Fortschritt unter Datenabdeckung.":
+                        r.status===507?"Zu wenig Speicher für den ZIP-Inhalt. Vorheriger Export bleibt erhalten.":
+                        r.status===409?"Ein Import läuft bereits. Später erneut versuchen.":"Übertragung fehlgeschlagen ("+r.status+").";
+                }}
+                catch {{result.textContent="Verbindung unterbrochen. Bitte erneut versuchen.";}}
+                finally {{picker.disabled=false;picker.value="";}}
             }};</script><details><summary>Schlüssel für die HA-Integration</summary>
             <code>{html.escape(os.environ["SUMMARY_KEY"])}</code></details><p><a href="./">Grafana öffnen</a></p>""",
                 "text/html; charset=utf-8",
@@ -151,22 +204,22 @@ class Handler(BaseHTTPRequestHandler):
     def receive_export(self):
         if not hmac.compare_digest(self.headers.get("X-Garmin-Nonce", ""), NONCE):
             return self.send_error(403)
-        directory = Path("/data/imports")
+        directory = Path(IMPORTS)
         length = self.headers.get("Content-Length", "")
         if (
             not length.isascii()
             or not length.isdigit()
+            or len(length) > 10
             or not 0 < int(length) <= 1024**3
         ):
             return self.send_error(413)
         size = int(length)
-        if not upload_lock.acquire(blocking=False):
-            return self.send_error(409)
         try:
-            free, reserve = budget()
-            if size + reserve + 256 * 1024**2 > free:
-                return self.send_error(507)
-            with tempfile.NamedTemporaryFile(dir=directory) as tmp:
+            with import_slot(), tempfile.NamedTemporaryFile(dir=directory) as tmp:
+                free, reserve, update = limits()
+                # The reverse proxy has already buffered this request on disk.
+                if not estimate(size, free + size, reserve, update)["ok"]:
+                    return self.send_error(507)
                 digest = hashlib.sha256()
                 remaining = size
                 while remaining:
@@ -179,6 +232,7 @@ class Handler(BaseHTTPRequestHandler):
                 tmp.flush()
                 if not zipfile.is_zipfile(tmp.name):
                     return self.send_error(400)
+                inspect_export(tmp.name, reserve + update + SCRATCH)
                 name = digest.hexdigest() + ".zip"
                 if not (directory / name).exists():
                     os.link(tmp.name, directory / name)
@@ -187,8 +241,12 @@ class Handler(BaseHTTPRequestHandler):
                 pointer.symlink_to(name)
                 pointer.replace(directory / "current")
             return self.send({"stored": True})
-        finally:
-            upload_lock.release()
+        except BlockingIOError:
+            return self.send_error(409)
+        except SpaceShortage:
+            return self.send_error(507)
+        except (ValueError, RuntimeError, zipfile.BadZipFile):
+            return self.send_error(400)
 
     def do_POST(self):
         if self.server.server_port == 8097 and self.path == "/upload":

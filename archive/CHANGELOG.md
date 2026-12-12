@@ -1,3 +1,12 @@
+# 0.8.0
+
+- Separate delayed watch uploads, missing measurements, delayed daily summaries and older retries. Explain when the upload time is unavailable.
+- Show the latest 12 changes to completed daily statistics in the personal archive view, with previous and corrected readings and detection times.
+- Report the last successful statistics check and import. Notify after three consecutive failures and clear the warning on recovery.
+- Estimate ZIP space before uploading. Check nested files, the database allowance, the storage reserve and the update buffer before replacing an upload.
+
+Install the app, update the integration and refresh the native dashboard YAML to see the new cards.
+
 # 0.7.1
 
 - App only. Run the initial device timestamp check once after an upgrade and keep the regular 25-minute schedule for today's data. The 0.7.0 Home Assistant integration and dashboard are unchanged.

@@ -1,6 +1,6 @@
 name: Garmin Archiv
 slug: garmin_archive
-version: 0.7.1
+version: 0.8.0
 description: Garmin Connect archive, private Grafana and a summary API for Home Assistant
 arch: [aarch64]
 image: ghcr.io/dadonc/garmin-archive-ha

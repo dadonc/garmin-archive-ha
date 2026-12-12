@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from battery_windows import publish_boundaries
+from capacity import SCRATCH, SpaceShortage, budget, import_slot, inspect_export, limits
 from cloud_fields import sleep_record
 from connect_sources import http_status, sync_sources
 from diagnostics import record_volume, source_clocks
@@ -24,7 +25,7 @@ from integrity import audit_originals
 from metrics import CLOUD_READERS
 from monitoring import repair_monitoring
 from observations import api_seen, observation_time, observe
-from publication import budget, prune_uploads, publish
+from publication import prune_uploads, publish
 from remote import collect_family, family_gaps
 from schedule import Cycle, cadence
 from stress_sync import pending_stress, sync_stress
@@ -210,6 +211,14 @@ def backfill_days(end, first, pilot_days):
 
 def attempt_export(mode, failed_signature, retry_at):
     try:
+        with import_slot():
+            return import_current_export(mode, failed_signature, retry_at)
+    except BlockingIOError:
+        return failed_signature, retry_at
+
+
+def import_current_export(mode, failed_signature, retry_at):
+    try:
         upload = Path("/data/imports/current")
         source = upload.resolve(strict=True) if upload.is_symlink() else EXPORT
         stat = source.stat()
@@ -228,16 +237,18 @@ def attempt_export(mode, failed_signature, retry_at):
                 "SELECT value FROM archive_status WHERE key='export_signature'"
             ).fetchone()
         if not done or done[0] != signature:
-            free, reserve = budget()
-            if free - reserve < max(stat.st_size, 256 * 1024**2):
-                with connect() as db:
-                    mark(db, "export_result", "Import pausiert · Speicherreserve")
-                return signature, time.monotonic() + 3600
-            with connect() as db:
-                mark(db, "import_status", "Import läuft")
             try:
-                import_export(source, mode)
-            except (zipfile.BadZipFile, ValueError, OSError) as exc:
+                _, reserve, update = limits()
+                floor = reserve + update + SCRATCH
+                inspect_export(source, floor)
+                with connect() as db:
+                    mark(db, "import_status", "Import läuft")
+                import_export(source, mode, floor=floor)
+            except SpaceShortage as exc:
+                with connect() as db:
+                    mark(db, "export_result", str(exc))
+                return signature, time.monotonic() + 3600
+            except (zipfile.BadZipFile, ValueError, OSError, RuntimeError) as exc:
                 with connect() as db:
                     mark(
                         db,
