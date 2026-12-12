@@ -322,7 +322,7 @@ class ArchiveAlerts:
             "storage",
             disk if disk and disk != "OK" else None,
             "Speicher prüfen",
-            "Im Archiv liegen weniger als 2 GiB über der Speicherreserve. Vor Import oder Update freien Platz prüfen.",
+            "Der freie Platz reicht nicht für Speicherreserve und Update-Puffer. Vor Import oder Update freien Platz prüfen.",
             delay=disk == "Vor Update Platz prüfen",
         )
         integrity = status.get("integrity_status")
@@ -444,8 +444,13 @@ async def async_setup_entry(hass, entry):
             if updated != cache:
                 await store.async_save(updated)
                 cache = updated
+            weekly = insights.pop("week")
             last = {
                 "history_status": "Aktuell",
+                "week": weekly
+                if entry.options.get("profile", "personal") == "personal"
+                else {},
+                "gaps": insights.pop("gaps"),
                 "insights": insights,
                 "trends": trends,
                 "audit_day": str(audited),
@@ -472,7 +477,20 @@ async def async_setup_entry(hass, entry):
         nonlocal task
         try:
             current = await read(hass, entry.data, "current")
-            alerts.check(hass, current["status"], alert_hours, enabled)
+            status = current["status"]
+            signals = status.get("signals", {})
+            mapping = {
+                "heart_rate": "resting_heart_rate",
+                "stress": "average_stress",
+                "body_battery": "body_battery",
+                "respiration": "sleep_respiration",
+                "spo2": "spo2_latest",
+                "monitoring_steps": "steps_today",
+            }
+            status["signals"] = {
+                key: t for key, t in signals.items() if mapping.get(key) in allowed
+            }
+            alerts.check(hass, status, alert_hours, enabled)
             for part in ("metrics", "observed", "latest"):
                 current[part] = {
                     key: v for key, v in current.get(part, {}).items() if key in allowed

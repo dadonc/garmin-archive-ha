@@ -5,6 +5,7 @@ import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from diagnostics import coverage_checks, forecast, signal_times
 from integrity import inventory
 
 MIB = 1024**2
@@ -124,7 +125,7 @@ def diagnostics(db, today):
     free, reserve = budget()
     status = dict(
         db.execute("""SELECT key,value FROM archive_status WHERE key IN
-        ('last_sync','import_status','last_connection','last_daily','last_detail','pending_days', 'pending_daily', 'pending_details', 'pending_verification',
+        ('source_clocks','last_sync','import_status','last_connection','last_daily','last_detail','pending_days', 'pending_daily', 'pending_details', 'pending_verification',
          'integrity','integrity_error','original_floor','collector_heartbeat','collector_fault','export_result','future_sample','monitoring_clock_v1','last_error')""")
     )
     for key in (
@@ -139,9 +140,17 @@ def diagnostics(db, today):
         UNION SELECT family FROM family_check WHERE result LIKE 'Wiederholung%'
         UNION SELECT 'workout' FROM workout_download WHERE problem IS NOT NULL
     ) retrying""").fetchone()[0]
-    measure = db.execute("""SELECT max(stamp) FROM sample WHERE metric IN ('heart_rate','stress','body_battery','respiration','spo2','monitoring_steps')
-             AND stamp<=now()""").fetchone()[0]
-    status["last_watch"] = measure.isoformat() if measure else None
+    signals = signal_times(db)
+    status["signals"] = signals
+    status["last_watch"] = max(
+        signals.values(), key=datetime.fromisoformat, default=None
+    )
+    clocks = json.loads(status.pop("source_clocks", "{}"))
+    status["clocks"] = clocks
+    status["last_upload"] = clocks.get("upload")
+    status["last_device_sync"] = clocks.get("account_sync")
+    status["last_summary_sync"] = clocks.get("daily_sync")
+    status["coverage_checks"] = coverage_checks(db, today)
     issues = db.execute(
         """SELECT array_agg(DISTINCT family ORDER BY family) FROM (
         SELECT family FROM sync_issue UNION ALL
@@ -201,11 +210,16 @@ def diagnostics(db, today):
     status["free_gb"] = round(free / 1024**3, 2)
     status["reserve_gb"] = round(reserve / 1024**3, 2)
     status["headroom_gb"] = round((free - reserve) / 1024**3, 2)
+    rows = db.execute(
+        "SELECT day,available,lowest,highest FROM volume_day WHERE day BETWEEN %s AND %s ORDER BY day",
+        (today - timedelta(days=30), today),
+    ).fetchall()
+    status["forecast"] = forecast(rows, free, reserve)
     status["storage_state"] = (
         "Reserve unterschritten"
         if free < reserve
         else "Vor Update Platz prüfen"
-        if free - reserve < 2 * 1024**3
+        if status["forecast"]["buffer_short"]
         else "OK"
     )
     status["sync_reason"] = reason = sync_reason(status, datetime.now(UTC))

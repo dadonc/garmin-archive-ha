@@ -12,6 +12,9 @@ from .metrics import DOMAIN, LEGACY, METRICS, OCCASIONAL
 
 TIMES = {
     "collector_heartbeat": "Datensammler",
+    "last_upload": "Letzter Geräteupload",
+    "last_device_sync": "Garmin-Kontosynchronisierung",
+    "last_summary_sync": "Synchronisierung des Tagesberichts",
     "last_sync": "Letzte Synchronisierung",
     "last_connection": "Garmin-Verbindung",
     "last_watch": "Letzte Aufzeichnung",
@@ -21,6 +24,8 @@ TIMES = {
 STATUS = {
     "health": "Archivzustand",
     "sync_status": "Datenabruf",
+    "volume_rate_mb": "Verbrauch auf dem Datenträger",
+    "reserve_days": "Tage bis zur Speicherreserve",
     "headroom_gb": "Über der Speicherreserve",
     "import_status": "Importstatus",
     "pending_daily": "Offene Tagesabfragen",
@@ -42,6 +47,8 @@ STATUS = {
 EXTRA = {
     "insights": "Vergleiche",
     "trends": "Persönliche Trends",
+    "week": "Wochenrückblick",
+    "gaps": "Tage mit Lücken",
     "confirmed_sleep": "Letzte bestätigte Nacht",
     "goal_progress": "Schrittziel erreicht",
     "battery_gain": "Nächtliche Veränderung",
@@ -49,6 +56,8 @@ EXTRA = {
 UNITS = {
     "database_mb": "MiB",
     "growth_mb": "MiB/d",
+    "volume_rate_mb": "MiB/d",
+    "reserve_days": "d",
     "free_gb": "GiB",
     "headroom_gb": "GiB",
     "reserve_gb": "GiB",
@@ -71,7 +80,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
             & (LEGACY | data.get("observed", {}).keys() | data["metrics"].keys())
         )
         if allowed:
-            keys.update({"insights", "trends"})
+            keys.update({"insights", "trends", "gaps"})
+            if entry.options.get("profile", "personal") == "personal":
+                keys.add("week")
         if "sleep_hours" in allowed:
             keys.add("confirmed_sleep")
         if {"step_goal", "steps_today"} <= allowed:
@@ -134,10 +145,22 @@ class ArchiveSensor(SensorEntity):
             return
         publication = self.coordinator.publication()
         value = data["status"].get(self.key)
-        if self.key in TIMES and value:
+        if self.key in ("reserve_days", "volume_rate_mb"):
+            value = (
+                data["status"]
+                .get("forecast", {})
+                .get("days" if self.key == "reserve_days" else "rate_mb")
+            )
+        elif self.key == "storage_state":
+            self._attr_extra_state_attributes = data["status"].get("forecast", {})
+        elif self.key in TIMES and value:
             value = datetime.fromisoformat(value)
         elif self.key == "sync_status":
             value = SYNC_LABELS.get(data["status"].get("sync_reason"))
+            self._attr_extra_state_attributes = {
+                "signals": data["status"].get("signals", {}),
+                "clocks": data["status"].get("clocks", {}),
+            }
         elif self.key == "history_status":
             value = publication["history_status"]
             self._attr_extra_state_attributes = {
@@ -145,7 +168,7 @@ class ArchiveSensor(SensorEntity):
             }
         elif self.key == "integrity_status":
             self._attr_extra_state_attributes = data["status"].get("integrity", {})
-        elif self.key in ("insights", "trends"):
+        elif self.key in ("insights", "trends", "week", "gaps"):
             value = publication["history_status"]
             self._attr_extra_state_attributes = publication.get(self.key, {})
         elif self.key == "confirmed_sleep":

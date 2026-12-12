@@ -820,6 +820,106 @@ def reliability():
             "last_daily": now.isoformat(),
             "collector_heartbeat": now.isoformat(),
         }
+        from diagnostics import (
+            GIB,
+            MIB,
+            coverage_checks,
+            forecast,
+            record_volume,
+            signal_times,
+            source_clocks,
+            utc_stamp,
+        )
+
+        class ClockClient:
+            def get_sync_timestamp(self):
+                return {"syncTimestamp": "2025-01-02T03:04:05"}
+
+            def get_devices(self):
+                return [{"deviceId": 42}, {"deviceId": 43, "primaryWearable": True}]
+
+            def get_user_device(self, device):
+                assert device == 43
+                return {
+                    "lastUploadTimeGMT": "2025-01-02T01:00:00",
+                    "lastDownloadTime": "2025-01-02T02:00:00",
+                    "serialNumber": "private",
+                }
+
+        client_clocks = ClockClient()
+        clocks = source_clocks(
+            client_clocks,
+            {"lastSyncTimestampGMT": 1735787045000},
+            {},
+            now,
+            pause=lambda _: None,
+        )
+        assert clocks["upload"] == "2025-01-02T01:00:00+00:00"
+        assert (
+            clocks["account_sync"]
+            == clocks["daily_sync"]
+            == "2025-01-02T03:04:05+00:00"
+        )
+        assert "private" not in str(clocks) and "deviceId" not in str(clocks)
+        assert (
+            utc_stamp("bad", now) is None
+            and utc_stamp((now + timedelta(days=1)).isoformat(), now) is None
+        )
+
+        class Partial(ClockClient):
+            def get_devices(self):
+                return [{"deviceId": 1}, {"deviceId": 2}]
+
+            def get_sync_timestamp(self):
+                raise TimeoutError
+
+        clocks = source_clocks(Partial(), {}, {}, now, pause=lambda _: None)
+        assert (
+            clocks.get("account_error")
+            and "upload" not in clocks
+            and not clocks.get("upload_error")
+        )
+        assert source_clocks(
+            Partial(), {}, {"deviceId": 43}, now, pause=lambda _: None
+        )["upload"]
+        with db.transaction(force_rollback=True):
+            # Exclude the running pilot's real volume sample from this synthetic slope.
+            last_sample = today - timedelta(days=14)
+            for i in range(8):
+                free = 8 * GIB + (7 - i) * 128 * MIB
+                stamp = last_sample - timedelta(days=7 - i)
+                if i == 3:
+                    record_volume(db, stamp, free - 3 * GIB)
+                record_volume(db, stamp, free)
+            daily_space = db.execute(
+                "select day,available,lowest,highest from volume_day where day between %s and %s order by day",
+                (last_sample - timedelta(days=7), last_sample),
+            ).fetchall()
+            assert forecast(daily_space[:7], free, 4 * GIB)["days"] is None
+            expected = forecast(daily_space, free, 4 * GIB)
+            assert (
+                expected["days"] == 32
+                and expected["update_days"] == 8
+                and expected["rate_mb"] == 128
+            )
+            assert (
+                expected["buffer_gb"] == 3
+                and forecast(daily_space, free, 6 * GIB)["buffer_short"]
+            )
+            assert (
+                forecast(
+                    [(r[0], free, free, free) for r in daily_space], free, 4 * GIB
+                )["days"]
+                is None
+            )
+            assert len(coverage_checks(db, today)) == 56
+            assert all(
+                datetime.fromisoformat(t) <= datetime.now(UTC)
+                for t in signal_times(db).values()
+            )
+        print(
+            "Verified source clocks, ambiguous devices, missing sync metadata, sampled disk pressure and forecast thresholds."
+        )
         assert sync_reason(state, now) == "watch"
         assert sync_reason(dict(state, last_connection=old), now) == "cloud"
         assert sync_reason(dict(state, last_daily=old), now) == "daily"

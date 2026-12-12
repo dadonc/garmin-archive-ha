@@ -50,9 +50,9 @@ views:
         title: Stand der Daten
         content: |
           **{{ states('sensor.garmin_health') }}**
-          {% for key,label in [('last_watch','Uhr'),('last_connection','Garmin Connect'),('last_daily','Tagesdaten')] %}
+          {% for key,label in [('last_upload','Geräteupload'),('last_watch','Letzter Messwert'),('last_connection','Garmin Connect'),('last_daily','Tagesabruf')] %}
           {% set t = as_datetime(states('sensor.garmin_' ~ key),none) %}
-          {{ label }}　{{ relative_time(t) ~ ' · ' ~ as_local(t).strftime('%d.%m. %H:%M') if t else 'ausstehend' }}  {{ '\n' -}}
+          {{ label }}　{{ as_local(t).strftime('%d.%m. %H:%M') if t else 'keine Angabe' }}  {{ '\n' -}}
           {% endfor %}
 
           HA-Statistiken　{{ states('sensor.garmin_history_status') }}
@@ -68,6 +68,69 @@ views:
         entities:
           - entity: garmin_archive:steps_today
             name: Schritte
+  - title: Woche
+    path: woche
+    icon: mdi:calendar-week
+    cards:
+      - type: markdown
+        title: Meine Woche
+        content: |
+          {% set id = 'sensor.garmin_week' %}
+          {% set start = state_attr(id,'start') %}
+          {% set end = state_attr(id,'end') %}
+          {% set hits = state_attr(id,'goals') %}
+          {% if start and end %}
+          ## {{ start[8:] }}.{{ start[5:7] }}. – {{ end[8:] }}.{{ end[5:7] }}.{{ end[:4] }}
+          {% if hits and hits[0][1] %}
+          **Schrittziel an {{ hits[0][0] }} von {{ hits[0][1] }} erfassten Tagen erreicht.**{% if hits[1][1] %} In den vier Wochen davor an {{ hits[1][0] }} von {{ hits[1][1] }} Tagen.{% endif %}
+          {% else %}Keine vollständigen Angaben zum Schrittziel.{% endif %}
+
+          {% set n = state_attr(id,'complete') %}
+          {% if n is not none %}**{{ n }} von 7 Tagen vollständig** · {{ state_attr(id,'tracked') }} Messgrößen geprüft.{% if n < 7 %} Die fehlenden Werte stehen im Archiv.{% endif %}{% endif %}
+
+          {% set a = state_attr(id,'baseline_start') %}
+          {% set b = state_attr(id,'baseline_end') %}
+          Vergleich mit {{ a[8:] }}.{{ a[5:7] }}. – {{ b[8:] }}.{{ b[5:7] }}. Der heutige Tag bleibt offen.
+          {% else %}Der Wochenrückblick benötigt freigegebene Tagesdaten im persönlichen Profil.{% endif %}
+      - type: markdown
+        title: Schlaf und Erholung
+        content: |
+          {% set metrics = state_attr('sensor.garmin_week','metrics') or {} %}
+          | Ø pro Tag | Woche | Davor | Δ |
+          |:--|--:|--:|--:|
+          {%- for key,label in [('sleep_hours','Schlaf · h'),('sleep_score','Schlafscore'),('overnight_hrv','HRV · ms'),('resting_heart_rate','Ruhepuls · bpm'),('battery_gain','Aufladung')] %}
+          {% set m = metrics.get(key) -%}
+          {% if m -%}
+          | {{ label }} | {{ m.current if m.current is not none else '–' }} ({{ m.n }}) | {{ m.prior if m.prior is not none else '–' }} ({{ m.before }}) | {{ '● ' if m.flag else '' }}{{ '%+.2f'|format(m.delta) if m.delta is not none else '–' }} |
+          {%- endif %}
+          {%- endfor %}
+
+          ● Ab 30 min Schlaf, 5 Punkten, 5 ms HRV oder 3 bpm Unterschied. Anzahl der Werte in Klammern. Ø ab 5 von 7 und 21 von 28 Tagen.
+      - type: markdown
+        title: Bewegung im Wochenvergleich
+        content: |
+          {% set metrics = state_attr('sensor.garmin_week','metrics') or {} %}
+          | Ø pro Tag | Woche | Davor | Δ |
+          |:--|--:|--:|--:|
+          {%- for key,label in [('steps_today','Schritte'),('distance_today','Strecke · km'),('active_minutes','Aktiv · min')] %}
+          {% set m = metrics.get(key) -%}
+          {% if m -%}
+          | {{ label }} | {{ m.current if m.current is not none else '–' }} ({{ m.n }}) | {{ m.prior if m.prior is not none else '–' }} ({{ m.before }}) | {{ '● ' if m.flag else '' }}{{ '%+.2f'|format(m.delta) if m.delta is not none else '–' }} |
+          {%- endif %}
+          {%- endfor %}
+
+          ● Ab 1.000 Schritten, 1 km oder 10 min Unterschied. Die Markierungen sind Orientierungshilfen. Fehlende Tage zählen nicht als null.
+      - type: markdown
+        title: Nächte im Schlafzimmer
+        content: |
+          {% set rooms = state_attr('sensor.garmin_week','bedroom') or {} %}
+          {% for key,label,unit in [('temperature','Temperatur','°C'),('humidity','Luftfeuchte','%'),('carbon_dioxide','CO₂','ppm'),('light','Licht an','min')] %}
+          {% set m = rooms.get(key) %}
+          {% if m %}**{{ label }}**　{{ m.mean ~ ' ' ~ unit if m.mean is not none else '–' }} · {{ m.n }} Nächte  {{ '\n' -}}{% endif %}
+          {% endfor %}
+          {% if not rooms %}Keine passenden Nachtmessungen verfügbar.{% endif %}
+
+          Mittelwerte ab fünf Nächten mit mindestens 90 % Abdeckung. Je Messgröße zählt der Sensor mit den meisten passenden Nächten.
   - title: Erholung
     path: schlaf
     icon: mdi:power-sleep
@@ -494,6 +557,29 @@ views:
           - entity: sensor.garmin_failed_sources
             name: Fehlerhafte Quellen
       - type: markdown
+        title: Von der Uhr zum Archiv
+        content: |
+          {% set id = 'sensor.garmin_sync_status' %}
+          {% set clocks = state_attr(id,'clocks') or {} %}
+          {% set signals = state_attr(id,'signals') or {} %}
+          {% for key,name in [('last_upload','Geräteupload'),('last_device_sync','Kontosynchronisierung'),('last_summary_sync','Abgleich laut Tagesbericht'),('last_watch','Letzter Messwert'),('last_daily','Tagesbericht abgerufen'),('last_detail','Wellness-FIT abgerufen')] %}
+          {% set t = as_datetime(states('sensor.garmin_' ~ key),none) %}
+          **{{ name }}**　{{ as_local(t).strftime('%d.%m. %H:%M') if t else 'keine Angabe' }}  {{ '\n' -}}
+          {% endfor %}
+          {% if clocks.get('account_error') or clocks.get('upload_error') %}Ein Geräte- oder Kontoabruf ist fehlgeschlagen.{% endif %}
+          {% if clocks.get('checked') %}Geräteabfrage am {{ as_local(as_datetime(clocks.checked)).strftime('%d.%m. %H:%M') }}.{% endif %}
+
+          **Letzte Messwerte**
+          {% for key,name in [('heart_rate','Puls'),('monitoring_steps','Schritte'),('respiration','Atmung'),('body_battery','Body Battery'),('stress','Stress'),('spo2','Pulse Ox')] %}
+          {% if signals.get(key) %}{{ name }}　{{ as_local(as_datetime(signals[key])).strftime('%d.%m. %H:%M') }}  {{ '\n' -}}{% endif %}
+          {% endfor %}
+
+          {% if is_state(id,'Warte auf Uhr') %}
+          {% set t = as_timestamp(states('sensor.garmin_last_watch'),0) %}
+          {% set u = as_timestamp(states('sensor.garmin_last_upload'),0) %}
+          {% if u > t + 3600 %}Der Upload ist neuer als die Messwerte. In Garmin Connect prüfen, ob neue Messungen vorliegen.{% else %}Letztes Signal liegt über drei Stunden zurück. Bei getragener Uhr die Synchronisierung in Garmin Connect prüfen.{% endif %}
+          {% else %}Die Kontosynchronisierung kann auch von einem anderen Gerät stammen.{% endif %}
+      - type: markdown
         title: Integrität der Originaldateien
         content: |
           {% set id = 'sensor.garmin_integrity_status' %}
@@ -548,6 +634,20 @@ views:
           {% for count in values %}
           {{ ['Schritte','Schlaf','HRV','Ruhepuls'][loop.index0] }}　{{ count }}  {{ '\n' -}}
           {% endfor %}
+      - type: markdown
+        title: Lücken nach Datum
+        content: |
+          {% set id = 'sensor.garmin_gaps' %}
+          {% set names = {'steps_today':'Schritte','sleep_hours':'Schlaf','overnight_hrv':'HRV','resting_heart_rate':'Ruhepuls'} %}
+          {% set causes = {'retry':'Abruf fehlgeschlagen · weiterer Versuch geplant','absent':'Abgerufen · kein Wert im Archiv','unchecked':'Abruf nicht bestätigt','check_export':'Export prüfen · Abruf nicht bestätigt'} %}
+          {% set rows = state_attr(id,'rows') or [] %}
+          {% for gap in rows %}
+          **{{ gap.day[8:] }}.{{ gap.day[5:7] }}.**　{% for key in gap['keys'] %}{{ names.get(key,key) }}{{ ', ' if not loop.last else '' }}{% endfor %}  {{ '\n' -}}
+          {{ causes.get(gap.reason,'Offen') }}{% if gap.checked %} · zuletzt erfolgreich am {{ as_local(as_datetime(gap.checked)).strftime('%d.%m.') }}{% endif %}
+
+          {% else %}{{ 'Keine Lücken in 56 Tagen.' if state_attr(id,'tracked') else 'Keine prüfbaren Daten.' }}{% endfor %}
+
+          Der Vollimport prüft die letzten 30 Tage erneut. Bei älteren Lücken den Garmin-Export vergleichen. Ohne Quelldaten bleibt der Wert offen.
       - type: entities
         title: Speicher
         entities:
@@ -556,10 +656,28 @@ views:
           - entity: sensor.garmin_database_mb
             name: PostgreSQL
           - entity: sensor.garmin_growth_mb
-            name: Wachstum pro Tag
+            name: Wachstum PostgreSQL pro Tag
           - entity: sensor.garmin_free_gb
             name: Freier Platz
           - entity: sensor.garmin_reserve_gb
             name: Reserve
           - entity: sensor.garmin_headroom_gb
             name: Über der Reserve
+      - type: markdown
+        title: Speicherprognose
+        content: |
+          {% set id = 'sensor.garmin_storage_state' %}
+          {% set n = state_attr(id,'dates')|int(0) %}
+          {% set rate = state_attr(id,'rate_mb') %}
+          {% set d = state_attr(id,'days') %}
+          {% set m = state_attr(id,'margin_gb') %}
+          {% if m is not none %}
+          **{{ m }} GiB nach Update-Puffer**　{{ state_attr(id,'buffer_gb') }} GiB eingeplant.
+          {% if state_attr(id,'buffer_short') %}Vor dem nächsten Update Platz schaffen.{% endif %}
+
+          {% if rate is none %}{{ n }} von mindestens 8 Messtagen. Eine Schätzung folgt nach mindestens einer Woche.
+          {% elif d is not none %}**Rund {{ d }} Tage bis zur Reserve**, davon {{ state_attr(id,'update_days') }} Tage mit Update-Puffer. Verbrauch auf dem gesamten Datenträger rund {{ rate }} MiB pro Tag.
+          {% else %}Keine belastbare Restlaufzeit. Der Verbrauch liegt unter 1 MiB pro Tag oder der freie Platz nimmt zu.{% endif %}
+
+          Größte gemessene Tagesschwankung in 30 Tagen · {{ state_attr(id,'swing_gb') }} GiB. Der Puffer beträgt mindestens 2 GiB. Bei gestoppter App sind kurzzeitige Spitzen nicht messbar.
+          {% else %}Speichermessung ausstehend.{% endif %}

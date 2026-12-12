@@ -132,6 +132,7 @@ CREATE TABLE IF NOT EXISTS history_head(singleton boolean PRIMARY KEY CHECK(sing
 INSERT INTO history_head(singleton) VALUES(true) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS sleep_window(day date PRIMARY KEY, started timestamptz NOT NULL, ended timestamptz NOT NULL, priority smallint NOT NULL);
 CREATE TABLE IF NOT EXISTS completed_upload(digest text PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS volume_day(day date PRIMARY KEY, available bigint NOT NULL, lowest bigint NOT NULL, highest bigint NOT NULL);
 CREATE TABLE IF NOT EXISTS storage_day(day date PRIMARY KEY, bytes bigint NOT NULL);
 CREATE TABLE IF NOT EXISTS sync_issue(day date, family text, problem text NOT NULL,
     checked timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(day,family));

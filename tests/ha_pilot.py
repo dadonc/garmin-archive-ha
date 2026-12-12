@@ -69,6 +69,7 @@ async def run(root):
 
         assert await asyncio.to_thread(counts) == (6, 12303)
         assert await hass.config_entries.async_reload(result["result"].entry_id)
+        await settled()
         assert await asyncio.to_thread(counts) == (6, 12303)
         from datetime import UTC, datetime
         from types import SimpleNamespace
@@ -193,6 +194,57 @@ async def run(root):
                 "values": {"sensor.t": [68, 0, 100]},
             }
         }
+        from custom_components.garmin_archive.weekly import missing_dates, report
+
+        labels = [str(today - timedelta(days=i + 1)) for i in range(56)]
+        measured = [
+            {
+                "steps_today": 0 if i == 0 else 5000,
+                "step_goal": 4500,
+                "sleep_hours": 8 if i < 7 else 7,
+            }
+            for i in range(56)
+        ]
+        del measured[1]["sleep_hours"]
+        del measured[2]["steps_today"]
+        checks = {
+            "coverage_checks": {
+                labels[1]: ["2026-01-02T02:00:00+00:00", False],
+                labels[2]: [None, True],
+            }
+        }
+        gaps = missing_dates(
+            labels,
+            measured,
+            [1, 1, "Ausgeblendet", "Noch nie erfasst"],
+            insights.COVERAGE,
+            checks,
+        )
+        assert [x["reason"] for x in gaps["rows"]] == ["absent", "retry"]
+        assert gaps["tracked"] == ["steps_today", "sleep_hours"]
+        rooms = {
+            label: {"rooms": {"t": "temperature_f"}, "values": {"t": [68, 0, 100]}}
+            for label in labels[:5]
+        }
+        week = report(labels, measured, rooms, ["t"], gaps)
+        assert week["goals"] == [[5, 6], [28, 28]] and week["complete"] == 5
+        assert (
+            week["metrics"]["sleep_hours"]["flag"]
+            and week["metrics"]["sleep_hours"]["delta"] == 1
+        )
+        assert week["bedroom"]["temperature"] == {"mean": 20, "n": 5}
+        for i in (0, 2):
+            del measured[i]["sleep_hours"]
+        del rooms[labels[0]]
+        sparse = report(labels, measured, rooms, ["t"], gaps)
+        assert (
+            sparse["metrics"]["sleep_hours"]["delta"] is None
+            and sparse["bedroom"]["temperature"]["mean"] is None
+        )
+        assert hass.states.get("sensor.garmin_week").state == "Aktuell"
+        print(
+            "Verified weekly windows, hidden and unknown metrics, true zeroes, coverage, bedroom thresholds and source gaps."
+        )
         computed = trends(
             today,
             history,
@@ -435,6 +487,27 @@ async def run(root):
         await hass.async_block_till_done()
         await settled()
         assert "overnight_hrv" not in entry.runtime_data.data["metrics"]
+        assert (
+            "overnight_hrv" not in entry.runtime_data.publication()["gaps"]["tracked"]
+        )
+        hidden = hass.states.get("sensor.garmin_week")
+        assert hidden is None or (
+            hidden.state == "unavailable"
+            and not set(hidden.attributes).intersection(
+                (
+                    "metrics",
+                    "goals",
+                    "bedroom",
+                    "complete",
+                    "tracked",
+                    "start",
+                    "end",
+                    "baseline_start",
+                    "baseline_end",
+                )
+            )
+        ), hidden
+        assert not entry.runtime_data.publication()["week"]
         private = entry.runtime_data.publication()["trends"]
         assert (
             not private["milestones"]

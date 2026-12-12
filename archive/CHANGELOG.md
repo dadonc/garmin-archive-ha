@@ -1,3 +1,10 @@
+# 0.7.0
+
+- Show device uploads, Garmin sync timestamps, individual measurement times and successful downloads separately when available.
+- Explain missing measurements by date over the last 56 completed days, including the last successful request and outstanding retries.
+- Estimate time to the storage reserve and plan for temporary update space using observed free space on the whole data volume.
+- Add a German weekly view with personal trends, step-goal consistency, bedroom conditions and coverage.
+
 # 0.6.0
 
 - Track expected FIT and ECG originals independently of stored payloads. Flag missing files and checksum errors separately.

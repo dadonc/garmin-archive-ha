@@ -12,6 +12,7 @@ from pathlib import Path
 from battery_windows import publish_boundaries
 from cloud_fields import sleep_record
 from connect_sources import http_status, sync_sources
+from diagnostics import record_volume, source_clocks
 from field_checks import EXTRA, plan_checks, run_checks, supplements
 from garminconnect import (
     GarminConnectAuthenticationError,
@@ -390,6 +391,11 @@ def collect(client, today, mode):
     now = datetime.now(UTC)
     with connect() as db:
         synced = dict(db.execute("SELECT day,fetched FROM checked_day"))
+        # Collect the new diagnostics once after an upgrade, then use the normal cadence.
+        if not db.execute(
+            "SELECT FROM archive_status WHERE key='source_clocks'"
+        ).fetchone():
+            synced.pop(today, None)
         raw = db.execute(
             "SELECT value FROM archive_status WHERE key='export_inventory'"
         ).fetchone()
@@ -463,6 +469,15 @@ def collect(client, today, mode):
             pending.remove(day)
             if day in recent:
                 inputs.update(result)
+            if day == today:
+                clocks = source_clocks(
+                    client,
+                    result.get(("get_stats", str(day)), {}),
+                    sleep_record(result.get(("get_sleep_data", str(day)), {})),
+                    datetime.now(UTC),
+                )
+                with connect() as db:
+                    mark(db, "source_clocks", json.dumps(clocks))
         time.sleep(5)
     with connect() as db:
         mark(db, "pending_days", str(sum(d < today for d in pending)))
@@ -569,6 +584,7 @@ def run():
             mode = os.environ["EXPORT_MODE"]
             with connect() as db:
                 mark(db, "collector_heartbeat", datetime.now(UTC).isoformat())
+                record_volume(db, datetime.now(ZONE).date(), budget()[0])
                 if not db.execute(
                     "SELECT 1 FROM archive_status WHERE key='monitoring_clock_v1'"
                 ).fetchone():

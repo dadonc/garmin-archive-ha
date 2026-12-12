@@ -10,6 +10,7 @@ from homeassistant.helpers import area_registry, device_registry, entity_registr
 
 from .metrics import SPORTS
 from .trends import goal, trends
+from .weekly import missing_dates, report
 
 ENVIRONMENT = {
     "temperature",
@@ -309,9 +310,12 @@ def analyse(hass, days, current, rooms, old, zone, allowed):
         return [values[i : i + 7] for i in range(0, len(values), 7)]
 
     cells, missing = coverage(days, current, past, allowed)
+    gaps = missing_dates(labels, past, missing, COVERAGE, current.get("status", {}))
     return (
         {
             "means": output,
+            "gaps": gaps,
+            "week": report(labels, past, cache, keys, gaps),
             "runs": [
                 [
                     label,
