@@ -1,3 +1,9 @@
+# 0.4.1
+
+- Check selected Recorder history at startup and daily, repair missing points and totals, and guard against partial archive restores. Add a manual statistics rebuild.
+- Preserve bedroom aggregates per sensor and distinguish hidden, unseen and missing measurements.
+- Show due daily and detail requests, historical checks, source failures and retries separately.
+
 # 0.4.0
 
 - Repair compressed monitoring timestamps once from retained FIT files. Keep originals and higher-priority readings.

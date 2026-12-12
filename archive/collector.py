@@ -24,7 +24,7 @@ from observations import api_seen, observation_time, observe
 from publication import budget, prune_uploads, publish
 from remote import collect_family, family_gaps
 from schedule import Cycle, cadence
-from stress_sync import sync_stress
+from stress_sync import pending_stress, sync_stress
 
 from archive import (
     ZONE,
@@ -362,6 +362,26 @@ def detail(client, day, name):
                     ON CONFLICT(day,family) DO UPDATE SET result=excluded.result,checked=now()""",
                 (day, name, result),
             )
+        return db.execute(
+            "SELECT 1 FROM family_check WHERE day=%s AND family=%s", (day, name)
+        ).fetchone()
+
+
+def record_queues(db, today, daily_count, detail_count, gap_count):
+    checks = db.execute("""SELECT
+         (SELECT count(DISTINCT (family,day)) FROM api_field_check WHERE result IS NULL)
+        +(SELECT count(*) FROM hydration_recheck)""").fetchone()[0]
+    verification = checks + gap_count + len(pending_stress(db, today))
+    mark(db, "pending_daily", str(daily_count))
+    mark(db, "pending_details", str(detail_count))
+    mark(db, "pending_verification", str(verification))
+    mark(
+        db,
+        "import_status",
+        "Historischer Import"
+        if daily_count or detail_count or verification
+        else "Aktuell",
+    )
 
 
 def collect(client, today, mode):
@@ -432,6 +452,7 @@ def collect(client, today, mode):
     todo = [d for d in pending if retry(d, "daily")]
     with connect() as db:
         mark(db, "pending_days", str(sum(d < today for d in pending)))
+        mark(db, "pending_daily", str(len(pending)))
     for day in todo[:4]:
         with connect() as db:
             mark(db, "import_status", f"Synchronisiere {day}")
@@ -460,9 +481,12 @@ def collect(client, today, mode):
     due.extend(
         (d, f) for d, f in issues if d not in recent and f in names and retry(d, f)
     )
+    with connect() as db:
+        mark(db, "pending_daily", str(len(pending)))
+        mark(db, "pending_details", str(len(due)))
     for day, family in due[:16]:
         attempt(day, family, detail, client, day, family)
-    attempt(
+    source_backlog = attempt(
         today,
         "sources",
         sync_sources,
@@ -474,24 +498,39 @@ def collect(client, today, mode):
     stress_pending = attempt(today, "validation", sync_stress, client, today, inputs)
     plan_checks()
     checks_pending = attempt(today, "checks", run_checks, client)
-    gaps = []
+    gap_count = 0
     if first and mode == "full":
         with connect() as db:
-            gaps = family_gaps(db, first, recent[-1], limit=4)
-        for day, family in gaps:
-            if retry(day, family):
-                attempt(day, family, detail, client, day, family)
-                time.sleep(4)
+            gaps = family_gaps(db, first, recent[-1] - timedelta(days=1), limit=None)
+        scheduled = set(due)
+        gaps = [pair for pair in gaps if pair not in scheduled]
+        retryable = [pair for pair in gaps if retry(*pair)]
+        gap_count = len(gaps)
+        for day, family in retryable[:4]:
+            if attempt(day, family, detail, client, day, family):
+                gap_count -= 1
+            time.sleep(4)
     with connect() as db:
         publish(db, today)
         db.execute(
             "DELETE FROM sync_issue WHERE day<%s AND family IN ('checks','validation','sources')",
             (today,),
         )
-        mark(
-            db, "import_status", "Historischer Import" if pending or gaps else "Aktuell"
+        record_queues(
+            db,
+            today,
+            len(pending),
+            max(0, len(due) - 16) + (source_backlog or 0),
+            gap_count,
         )
-    return len(todo) > 4 or len(due) > 16 or gaps or checks_pending or stress_pending
+    return (
+        len(todo) > 4
+        or len(due) > 16
+        or gap_count
+        or checks_pending
+        or stress_pending
+        or source_backlog
+    )
 
 
 def run():

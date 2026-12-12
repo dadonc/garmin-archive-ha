@@ -806,7 +806,13 @@ def reliability():
         assert db.execute(
             "SELECT attempts,problem FROM workout_download WHERE problem IS NOT NULL"
         ).fetchone() == (1, "BadZipFile")
-        assert diagnostics(db, today)["failed_sources"] >= 1
+        from collector import record_queues
+
+        record_queues(db, today, 0, 3, 5)
+        backlog = diagnostics(db, today)
+        assert backlog["failed_sources"] >= 1 and backlog["retrying_sources"] >= 1
+        assert backlog["pending_details"] >= 4 and backlog["pending_verification"] >= 5
+        assert backlog["health"] != "Aktuell"
         db.execute(
             "UPDATE archive_status SET value='Aktuell' WHERE key='import_status'"
         )

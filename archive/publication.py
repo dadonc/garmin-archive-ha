@@ -92,10 +92,21 @@ def diagnostics(db, today):
     free, reserve = budget()
     status = dict(
         db.execute("""SELECT key,value FROM archive_status WHERE key IN
-        ('last_sync','import_status','last_connection','last_daily','last_detail','pending_days',
+        ('last_sync','import_status','last_connection','last_daily','last_detail','pending_days', 'pending_daily', 'pending_details', 'pending_verification',
          'export_result','future_sample','monitoring_clock_v1','last_error')""")
     )
-    status["pending_days"] = int(status.get("pending_days", 0))
+    for key in (
+        "pending_days",
+        "pending_daily",
+        "pending_details",
+        "pending_verification",
+    ):
+        status[key] = int(status.get(key, 0))
+    status["retrying_sources"] = db.execute("""SELECT count(*) FROM (
+        SELECT family FROM sync_issue
+        UNION SELECT family FROM family_check WHERE result LIKE 'Wiederholung%'
+        UNION SELECT 'workout' FROM workout_download WHERE problem IS NOT NULL
+    ) retrying""").fetchone()[0]
     measure = db.execute("""SELECT max(stamp) FROM sample WHERE metric IN ('heart_rate','stress','body_battery','respiration','spo2','monitoring_steps')
              AND stamp<=now()""").fetchone()[0]
     status["last_watch"] = measure.isoformat() if measure else None
@@ -126,6 +137,7 @@ def diagnostics(db, today):
     status["queued_workouts"] = db.execute(
         "SELECT count(*) FROM workout_download"
     ).fetchone()[0]
+    status["pending_details"] += status["queued_workouts"]
     status["database_mb"] = round(
         db.execute("SELECT pg_database_size(current_database())").fetchone()[0] / MIB, 1
     )
@@ -151,10 +163,14 @@ def diagnostics(db, today):
         health = "Speicher prüfen"
     elif raw.startswith("Wiederholung") or status.get("last_error"):
         health = "Fehler"
-    elif status["failed_sources"]:
+    elif status["failed_sources"] or status["retrying_sources"]:
         health = "Teilweise synchronisiert"
     elif (
-        raw.startswith("Import") or status["pending_days"] or status["queued_workouts"]
+        raw.startswith("Import")
+        or status["pending_days"]
+        or status["pending_details"]
+        or status["pending_verification"]
+        or status["pending_daily"]
     ):
         health = "Import läuft"
     elif raw.startswith("Synchronisiere"):

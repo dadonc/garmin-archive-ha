@@ -3,12 +3,13 @@
 import asyncio
 import logging
 import re
-from collections import defaultdict
-from collections.abc import Callable
+from collections import Counter, defaultdict
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
-from math import isfinite
+from math import isclose, isfinite
 
 from aiohttp import ClientError
+from homeassistant.components import persistent_notification
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
     StatisticData,
@@ -115,33 +116,82 @@ def series(days, previous, timezone):
     return clear, pending
 
 
+class UnsafeWithdrawal(Exception):
+    """The incoming history could be an incomplete restore."""
+
+
+def protect(previous, days, allowed):
+    """Account for both missing dates and disappearance of one measurement."""
+    keys = allowed - TEXT
+    removed = Counter()
+    affected = 0
+    for label, row in previous.items():
+        missing = (row.keys() & keys) - days.get(label, {}).keys()
+        if missing:
+            removed.update(missing)
+            affected += 1
+    if affected > 7 or (affected >= 2 and affected * 5 >= len(previous)):
+        raise UnsafeWithdrawal
+    for key, count in removed.items():
+        if count >= 2 and count * 5 >= sum(key in row for row in previous.values()):
+            raise UnsafeWithdrawal
+
+
 def existing(hass, labels, allowed, zone):
-    """Migrate the old per-day hash cache without mistaking hidden fields for withdrawals."""
+    """Check actual hourly values, including both endpoints of each daily total."""
     previous = defaultdict(dict)
     if not labels:
         return previous
     keys = sorted(allowed - TEXT)
+    start, end = bounds(min(labels), zone)[0], bounds(max(labels), zone)[1]
     for offset in range(0, len(keys), 24):
         ids = {f"{DOMAIN}:{key}" for key in keys[offset : offset + 24]}
         result = statistics_during_period(
-            hass,
-            bounds(min(labels), zone)[0],
-            bounds(max(labels), zone)[1],
-            ids,
-            "hour",
-            None,
-            {"mean", "state"},
+            hass, start, end, ids, "hour", None, {"mean", "state", "sum"}
         )
         for identifier, rows in result.items():
             key = identifier.split(":", 1)[1]
+            total = 0.0
+            opened = None
             for row in rows:
                 if "start" not in row:
                     continue
-                label = str(datetime.fromtimestamp(row["start"], zone).date())
-                value = row.get("state" if METRICS[key][2] else "mean")
-                if value is not None:
-                    previous[label][key] = value
+                stamp = datetime.fromtimestamp(row["start"], zone)
+                label = str(stamp.date())
+                if not METRICS[key][2]:
+                    if stamp.hour == 23 and row.get("mean") is not None:
+                        previous[label][key] = row.get("mean")
+                    continue
+                value = row.get("sum")
+                if stamp.hour == 0:
+                    previous[label][key] = None
+                    opened = (
+                        label
+                        if value is not None and isclose(value, total, abs_tol=1e-6)
+                        else None
+                    )
+                elif stamp.hour == 23:
+                    amount = row.get("state")
+                    total += amount or 0
+                    valid = (
+                        opened == label
+                        and value is not None
+                        and isclose(value, total, abs_tol=1e-6)
+                    )
+                    previous[label][key] = amount if valid else None
     return previous
+
+
+def reconcile_plan(hass, days, previous, allowed, zone, audit, rebuild, legacy):
+    protect(previous, days, allowed)
+    if audit:
+        labels = set(days) | set(previous) | set(legacy)
+        previous = existing(hass, labels, allowed, zone)
+        protect(previous, days, allowed)
+    clear, pending = series(days, previous, zone)
+    if rebuild:
+        _, pending = series(days, {}, zone)
+    return clear, pending
 
 
 def apply_delta(previous, history, allowed, today):
@@ -191,6 +241,7 @@ def submit(hass, clear, pending):
 
 class ArchiveCoordinator(DataUpdateCoordinator[dict]):
     publication: Callable[[], dict]
+    rebuild: Callable[[], Awaitable[None]]
     history_task: asyncio.Task | None = None
 
 
@@ -201,35 +252,62 @@ async def async_setup_entry(hass, entry):
     task = None
     last = {"history_status": "Ausstehend" if allowed else "Deaktiviert"}
 
-    async def reconcile(current) -> None:
-        nonlocal cache, last
+    lock = asyncio.Lock()
+    audited = None
+
+    async def reconcile(current, *, rebuild=False) -> None:
+        async with lock:
+            await reconcile_locked(current, rebuild)
+        coordinator.async_update_listeners()
+
+    async def reconcile_locked(current, rebuild):
+        nonlocal cache, last, audited
         try:
             today = date.fromisoformat(current["day"])
             zone = dt_util.get_default_time_zone()
             recorder = get_instance(hass)
             same = cache.get("keys") == sorted(allowed)
-            cursor = cache.get("cursor", "") if same else ""
+            audit = rebuild or not same or audited != today
+            cursor = cache.get("cursor", "") if not audit else ""
             history = await read(hass, entry.data, "history?cursor=" + cursor)
             if history.get("full") and not history.get("days") and cache:
-                raise ValueError("Empty archive during recovery")
+                raise UnsafeWithdrawal
             if not history["full"] and not cursor:
                 raise ValueError("Missing baseline")
             previous = cache.get("days", {})
             days = apply_delta(previous, history, allowed, today)
-            if not same:
-                labels = set(days) | set(previous)
-                if "days" not in cache:
-                    labels.update(cache)
-                previous = await recorder.async_add_executor_job(
-                    existing, hass, labels, allowed, zone
-                )
-            if history["full"] or history["days"]:
+            audit = audit or history["full"]
+            if audit or history["days"]:
                 clear, pending = await recorder.async_add_executor_job(
-                    series, days, previous, zone
+                    reconcile_plan,
+                    hass,
+                    days,
+                    previous,
+                    allowed,
+                    zone,
+                    audit,
+                    rebuild,
+                    () if "days" in cache else cache.keys(),
                 )
                 submit(hass, clear, pending)
                 if clear or pending:
                     await recorder.async_block_till_done()
+                    if audit:
+                        remaining = await recorder.async_add_executor_job(
+                            reconcile_plan,
+                            hass,
+                            days,
+                            previous,
+                            allowed,
+                            zone,
+                            True,
+                            False,
+                            () if "days" in cache else cache.keys(),
+                        )
+                        if any(remaining):
+                            raise ValueError("Recorder verification pending")
+                if audit:
+                    audited = today
             rooms = (
                 bedrooms(hass, entry.options)
                 if "sleep_hours" in allowed
@@ -237,7 +315,17 @@ async def async_setup_entry(hass, entry):
                 else {}
             )
             insights, nights = await recorder.async_add_executor_job(
-                analyse, hass, days, current, rooms, cache.get("nights", {}), zone
+                analyse,
+                hass,
+                days,
+                current,
+                rooms,
+                cache.get("nights", {})
+                if entry.options.get("environment", True)
+                and entry.options.get("profile", "personal") == "personal"
+                else {},
+                zone,
+                allowed,
             )
             updated = {
                 "keys": sorted(allowed),
@@ -248,11 +336,28 @@ async def async_setup_entry(hass, entry):
             if updated != cache:
                 await store.async_save(updated)
                 cache = updated
-            last = {"history_status": "Aktuell", "insights": insights}
+            last = {
+                "history_status": "Aktuell",
+                "insights": insights,
+                "audit_day": str(audited),
+            }
+            persistent_notification.async_dismiss(hass, "garmin_archive_recovery")
+        except UnsafeWithdrawal:
+            if last["history_status"] == "Wiederherstellung prüfen":
+                return
+            last = {"history_status": "Wiederherstellung prüfen"}
+            persistent_notification.async_create(
+                hass,
+                "Das Archiv enthält deutlich weniger Daten. Die HA-Statistiken bleiben unverändert. Vollständigkeit des Archivs prüfen und danach die Statistiken neu aufbauen.",
+                "Garmin Archiv",
+                "garmin_archive_recovery",
+            )
         except Exception as err:  # noqa: BLE001 - isolate historical failures from current values
             _LOGGER.warning("Garmin history delayed (%s)", type(err).__name__)
             last = {"history_status": "Wiederholung"}
-        coordinator.async_update_listeners()
+
+    async def rebuild_statistics():
+        await reconcile(coordinator.data, rebuild=True)
 
     async def refresh():
         nonlocal task
@@ -286,11 +391,14 @@ async def async_setup_entry(hass, entry):
         update_interval=timedelta(minutes=10),
     )
     coordinator.publication = lambda: last
+    coordinator.rebuild = rebuild_statistics
     coordinator.history_task = None
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     entry.async_on_unload(entry.add_update_listener(reload_entry))
-    await hass.config_entries.async_forward_entry_setups(entry, [Platform.SENSOR])
+    await hass.config_entries.async_forward_entry_setups(
+        entry, [Platform.SENSOR, Platform.BUTTON]
+    )
     if not hass.is_running:
 
         async def catch_up(_hass):
@@ -305,4 +413,6 @@ async def reload_entry(hass, entry):
 
 
 async def async_unload_entry(hass, entry):
-    return await hass.config_entries.async_unload_platforms(entry, [Platform.SENSOR])
+    return await hass.config_entries.async_unload_platforms(
+        entry, [Platform.SENSOR, Platform.BUTTON]
+    )

@@ -114,6 +114,10 @@ def stress_jobs(db, today):
         ON CONFLICT DO NOTHING""",
         (today, KEYS),
     )
+    return pending_stress(db, today, 8)
+
+
+def pending_stress(db, today, limit=None):
     return [
         day
         for (day,) in db.execute(
@@ -121,8 +125,8 @@ def stress_jobs(db, today):
         WHERE checked IS NULL OR (expires<=now() AND checked<expires)
           OR (day >= %s AND checked < now()-interval '1 hour'
                AND EXISTS(SELECT FROM checked_day d WHERE d.day=stress_day.day AND d.fetched>stress_day.checked))
-        ORDER BY day DESC LIMIT 8""",
-            (today - timedelta(days=30),),
+        ORDER BY day DESC LIMIT %s""",
+            (today - timedelta(days=30), limit),
         )
     ]
 

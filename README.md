@@ -37,7 +37,11 @@ The sleep comparison uses up to 90 days of local Recorder data. It detects bedro
 
 Disk alerts use a quarter of the app volume, with a 256 MiB minimum and an 8 GiB maximum. Review available space before updates and allow extra room for uploads and database growth. The app keeps the current and previous upload. Older content-addressed ZIPs become eligible for removal after seven days only after successful full import. Keep your original account exports separately.
 
+The coverage grid counts only visible measurements seen in the archive. A never-observed field may be unsupported. The archive view separates due daily requests, detail requests (including queued original downloads), historical checks, and failed or retrying source families. Counts reflect the last collector pass. A retry can also be a failure. Changing the bedroom selection preserves individual matched readings for unchanged windows for up to 90 days. Only selected sensors participate. Disabling the comparison clears its cache.
+
 ## Backup and recovery
+
+At startup and once per local day the integration compares visible history with hourly Recorder values and the start and end sums of daily totals. It repairs missing or changed points and verifies the result. For a full rewrite, use **Archiv → Garmin-Statistiken neu aufbauen**. Current sensors remain available during repairs. If a change would remove readings on more than seven dates, or on at least two dates covering 20% of history or of an individual measurement, the update pauses and preserves the previous cache and statistics. An empty replacement of an existing archive is also blocked. Restore the complete archive and run the rebuild after checking date ranges. The button respects both the publication profile and the deletion guard.
 
 The local PostgreSQL 15 cluster, Grafana state, credentials and Garmin session are in app data. HAOS takes a cold app backup. Include the app in HA backups. Anyone with access to an unencrypted backup can recover these data. Keep the original ZIP separately. Restore the matching app backup on an isolated HA installation before relying on recovery.
 

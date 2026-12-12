@@ -484,7 +484,8 @@ def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None, recent=
         )
         day += timedelta(days=1)
     count = 0
-    for day, family, handler in jobs:
+    remaining = 0
+    for day, family, handler in dict.fromkeys(jobs):
         last, prior = checks.get((day, family), (None, ""))
         if last and (
             (day < today - timedelta(days=30) and not prior.startswith("Wiederholung"))
@@ -495,6 +496,9 @@ def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None, recent=
                 else max(timedelta(hours=1), cadence((today - day).days))
             )
         ):
+            continue
+        if count >= (12 if recent else 32):
+            remaining += 1
             continue
         with connect() as db:
             try:
@@ -532,5 +536,4 @@ def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None, recent=
                 (day, family, outcome),
             )
         count += 1
-        if count >= (12 if recent else 32):
-            break
+    return remaining

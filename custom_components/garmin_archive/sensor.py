@@ -20,6 +20,10 @@ TIMES = {
 STATUS = {
     "health": "Archivzustand",
     "import_status": "Importstatus",
+    "pending_daily": "Offene Tagesabfragen",
+    "pending_details": "Offene Detailabfragen",
+    "pending_verification": "Historische Prüfungen",
+    "retrying_sources": "Quellen in Wiederholung",
     "failed_sources": "Fehlerhafte Quellen",
     "pending_days": "Offene Tage",
     "queued_workouts": "Offene Aktivitäten",
@@ -128,6 +132,9 @@ class ArchiveSensor(SensorEntity):
             value = datetime.fromisoformat(value)
         elif self.key == "history_status":
             value = publication["history_status"]
+            self._attr_extra_state_attributes = {
+                "audit_day": publication.get("audit_day")
+            }
         elif self.key == "insights":
             value = publication["history_status"]
             self._attr_extra_state_attributes = publication.get("insights", {})

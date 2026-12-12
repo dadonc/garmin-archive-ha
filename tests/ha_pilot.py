@@ -117,11 +117,85 @@ async def run(root):
         for label, hours in (("2026-03-29", 23), ("2026-10-25", 25)):
             start, end = garmin_archive.bounds(label, dt_util.get_default_time_zone())
             assert (end - start).total_seconds() == 3600 * hours
+        import json
+        from datetime import date, timedelta
+
+        from custom_components.garmin_archive import insights
+
+        synthetic = {
+            str(date(2021, 1, 1) + timedelta(days=i)): {"steps_today": 1}
+            for i in range(577)
+        }
+        try:
+            garmin_archive.protect(
+                synthetic, dict(list(synthetic.items())[-30:]), {"steps_today"}
+            )
+        except garmin_archive.UnsafeWithdrawal:
+            pass
+        else:
+            raise AssertionError("partial restore accepted")
+        personal = [dict.fromkeys(insights.COVERAGE, 1)] * 56
+        cells, gaps = insights.coverage(
+            {}, {"metrics": personal[0]}, personal, garmin_archive.HOUSEHOLD
+        )
+        assert cells == ["🟩"] * 56 and gaps == [0, 0, "Ausgeblendet", "Ausgeblendet"]
+        assert insights.coverage(
+            {}, {"metrics": {"steps_today": 1}}, [{}] * 56, garmin_archive.HOUSEHOLD
+        )[1][:2] == [28, "Noch nie erfasst"]
+        with patch.object(insights, "get_significant_states", return_value={}):
+            old = {
+                "night": {
+                    "window": [1, 99],
+                    "values": {"sensor.room": [19, 0, 100]},
+                    "rooms": {"sensor.room": "temperature"},
+                    "complete": True,
+                }
+            }
+            for selected in (
+                {"sensor.room": "temperature", "sensor.other": "humidity"},
+                {"sensor.other": "humidity"},
+                {},
+                {"sensor.room": "temperature"},
+            ):
+                old, keys = insights.matched(hass, {"night": (1, 99)}, selected, old)
+                assert old["night"]["values"]["sensor.room"] == [
+                    19,
+                    0,
+                    100,
+                ] and keys == sorted(selected)
+            old, keys = insights.matched(hass, {"night": (2, 99)}, selected, old)
+            assert old["night"]["values"]["sensor.room"] is None
         original_read = garmin_archive.read
 
         await settled()
         full = await original_read(hass, entry.data, "history?cursor=")
         rows = full["days"]
+
+        async def erase():
+            recorder = get_instance(hass)
+            recorder.async_clear_statistics(["garmin_archive:steps_today"])
+            await recorder.async_block_till_done()
+            assert await asyncio.to_thread(counts) == (0, None)
+
+        await erase()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await settled()
+        assert await asyncio.to_thread(counts) == (6, 12303)
+        await erase()
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": "button.garmin_rebuild_statistics"},
+            blocking=True,
+        )
+        assert await asyncio.to_thread(counts) == (6, 12303)
+        assert (
+            len(json.dumps(entry.runtime_data.publication()["insights"]).encode())
+            < 16000
+        )
+        print(
+            "Verified guarded recovery, automatic repair, manual rebuild, room selection and private coverage."
+        )
 
         async def late_sync(*args):
             if args[-1].startswith("history"):
@@ -144,6 +218,15 @@ async def run(root):
             await settled()
 
         with patch.object(garmin_archive, "read", late_sync):
+            full["days"] = rows[-1:]
+            await entry.runtime_data.async_refresh()
+            await entry.runtime_data.history_task
+            assert (
+                entry.runtime_data.publication()["history_status"]
+                == "Wiederherstellung prüfen"
+            )
+            assert await asyncio.to_thread(counts) == (6, 12303)
+            full["days"] = rows
             rows[0]["metrics"]["steps_today"] += 100
             rows[1]["metrics"]["average_stress_asleep"] = 12
             await sync()

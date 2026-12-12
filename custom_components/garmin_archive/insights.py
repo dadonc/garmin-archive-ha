@@ -131,20 +131,28 @@ def average(states, start, end, light):
 
 
 def matched(hass, windows, rooms, old):
-    if not windows or not rooms:
-        return {}, []
     cache = {}
-    batch = []
+    batch = {}
     for label, (start, end) in windows.items():
         prior = old.get(label, {})
-        if (
-            prior.get("window") == [start, end]
-            and prior.get("rooms") == rooms
-            and prior.get("complete")
-        ):
-            cache[label] = prior
-        else:
-            batch.append(label)
+        if prior.get("window") != [start, end]:
+            prior = {}
+        values = dict(prior.get("values", {}))
+        kinds = dict(prior.get("rooms", {}))
+        missing = []
+        for key, kind in rooms.items():
+            if kinds.get(key) != kind:
+                values.pop(key, None)
+            if key not in values or not prior.get("complete"):
+                missing.append(key)
+        cache[label] = {
+            "window": [start, end],
+            "rooms": kinds | rooms,
+            "values": values,
+            "complete": label != max(windows),
+        }
+        if missing:
+            batch[label] = missing
     if batch:
         start = min(windows[d][0] for d in batch)
         end = max(windows[d][1] for d in batch)
@@ -152,23 +160,17 @@ def matched(hass, windows, rooms, old):
             hass,
             datetime.fromtimestamp(start, UTC),
             datetime.fromtimestamp(end, UTC),
-            list(rooms),
+            sorted({key for group in batch.values() for key in group}),
             significant_changes_only=False,
             no_attributes=True,
         )
-        for label in batch:
+        for label, keys in batch.items():
             a, b = windows[label]
-            vals = {
-                k: average(history.get(k, []), a, b, kind == "light")
-                for k, kind in rooms.items()
-            }
-            cache[label] = {
-                "window": [a, b],
-                "rooms": rooms,
-                "values": vals,
-                "complete": label != max(windows),
-            }
-    return cache, sorted(rooms)
+            vals = cache[label]["values"]
+            for key in keys:
+                reading = average(history.get(key, []), a, b, rooms[key] == "light")
+                vals[key] = reading or vals.get(key)
+    return cache, sorted(rooms) if cache else []
 
 
 def correlations(cache, keys, records):
@@ -212,7 +214,30 @@ def gain(row):
     return None
 
 
-def analyse(hass, days, current, rooms, old, zone):
+def coverage(days, current, past, allowed):
+    active = []
+    missing = []
+    for key in COVERAGE:
+        if key not in allowed:
+            missing.append("Ausgeblendet")
+        elif (
+            key in current["metrics"]
+            or key in current.get("observed", {})
+            or any(key in row for row in days.values())
+        ):
+            active.append(key)
+            missing.append(sum(key not in row for row in past[:28]))
+        else:
+            missing.append("Noch nie erfasst")
+    cells = []
+    if active:
+        for row in reversed(past[:56]):
+            n = sum(key in row for key in active)
+            cells.append("🟩" if n == len(active) else "🟨" if n else "⬜")
+    return cells, missing
+
+
+def analyse(hass, days, current, rooms, old, zone, allowed):
     today = date.fromisoformat(current["day"])
     labels = [str(today - timedelta(days=i)) for i in range(1, 366)]
     past = [dict(days.get(d, {})) for d in labels]
@@ -283,6 +308,7 @@ def analyse(hass, days, current, rooms, old, zone):
     def grid(values):
         return [values[i : i + 7] for i in range(0, len(values), 7)]
 
+    cells, missing = coverage(days, current, past, allowed)
     return {
         "means": output,
         "runs": [
@@ -317,15 +343,8 @@ def analyse(hass, days, current, rooms, old, zone):
         "activity": grid(
             ["·" if v is None else "🟩" if v else "🟨" for v in reversed(hits[:56])]
         ),
-        "coverage": grid(
-            [
-                "🟩" if n == 4 else "🟨" if n else "⬜"
-                for n in (
-                    sum(k in row for k in COVERAGE) for row in reversed(past[:56])
-                )
-            ]
-        ),
-        "missing": [sum(k not in row for row in past[:28]) for k in COVERAGE],
+        "coverage": grid(cells),
+        "missing": missing,
         "volume": volume,
         "bedtime": [
             round(pstdev(bedtimes)) if len(bedtimes) > 1 else None,
