@@ -1,3 +1,7 @@
+# 0.7.1
+
+- App only. Run the initial device timestamp check once after an upgrade and keep the regular 25-minute schedule for today's data. The 0.7.0 Home Assistant integration and dashboard are unchanged.
+
 # 0.7.0
 
 - Show device uploads, Garmin sync timestamps, individual measurement times and successful downloads separately when available.

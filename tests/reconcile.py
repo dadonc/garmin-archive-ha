@@ -808,11 +808,26 @@ def reliability():
         ).fetchone() == (1, "BadZipFile")
         from hashlib import sha256
 
-        from collector import fault
+        from collector import daily_checks, fault
         from integrity import audit_originals, verify
         from publication import sync_reason
 
         now = datetime.now(UTC)
+        with db.transaction(force_rollback=True):
+            db.execute("DELETE FROM archive_status WHERE key='source_clocks'")
+            db.execute(
+                "INSERT INTO checked_day VALUES(%s,%s) ON CONFLICT(day) DO UPDATE SET fetched=excluded.fetched",
+                (today, now),
+            )
+            assert today not in daily_checks(db, today)
+            db.execute("INSERT INTO archive_status VALUES('source_clocks','{}')")
+            fetched = daily_checks(db, today)[today]
+            assert fetched == now
+            assert now + timedelta(minutes=5) - fetched < cadence(0)
+            assert now + timedelta(minutes=25) - fetched >= cadence(0)
+        print(
+            "Verified the one-time clock probe preserves the normal 25-minute interval on later cycles."
+        )
         old = (now - timedelta(hours=13)).isoformat()
         state = {
             "last_watch": old,

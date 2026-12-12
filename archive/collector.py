@@ -387,15 +387,21 @@ def record_queues(db, today, daily_count, detail_count, gap_count):
     )
 
 
+def daily_checks(db, today):
+    synced = dict(db.execute("SELECT day,fetched FROM checked_day"))
+    # Collect the new diagnostics once after an upgrade, then use the normal cadence.
+    probe = db.execute(
+        "SELECT 1 FROM archive_status WHERE key='source_clocks'"
+    ).fetchone()
+    if probe is None:
+        synced.pop(today, None)
+    return synced
+
+
 def collect(client, today, mode):
     now = datetime.now(UTC)
     with connect() as db:
-        synced = dict(db.execute("SELECT day,fetched FROM checked_day"))
-        # Collect the new diagnostics once after an upgrade, then use the normal cadence.
-        if not db.execute(
-            "SELECT FROM archive_status WHERE key='source_clocks'"
-        ).fetchone():
-            synced.pop(today, None)
+        synced = daily_checks(db, today)
         raw = db.execute(
             "SELECT value FROM archive_status WHERE key='export_inventory'"
         ).fetchone()
