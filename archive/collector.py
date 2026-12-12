@@ -18,6 +18,7 @@ from garminconnect import (
     GarminConnectTooManyRequestsError,
 )
 from importer import fit_data, import_export, sample_rows, sleep_samples
+from integrity import audit_originals
 from metrics import CLOUD_READERS
 from monitoring import repair_monitoring
 from observations import api_seen, observation_time, observe
@@ -541,6 +542,7 @@ def run():
     client = None
     failed_signature, retry_at = None, 0
     published = None
+    audit_retry = 0
     while True:
         try:
             mode = os.environ["EXPORT_MODE"]
@@ -565,6 +567,15 @@ def run():
                 if version != published:
                     publish(db, today)
             published = version
+            if time.monotonic() >= audit_retry:
+                try:
+                    with connect() as db:
+                        audit_originals(db)
+                except Exception as error:  # noqa: BLE001 - a failed audit must not pause cloud sync
+                    LOG.warning("Original audit delayed (%s)", type(error).__name__)
+                    audit_retry = time.monotonic() + 3600
+                    with connect() as db:
+                        mark(db, "integrity_error", "Prüfung fehlgeschlagen")
             tokens = Path(os.environ["TOKEN_DIR"])
             if not any(tokens.glob("*.json")):
                 with connect() as db:

@@ -39,7 +39,15 @@ Disk alerts use a quarter of the app volume, with a 256 MiB minimum and an 8 GiB
 
 The coverage grid counts only visible measurements seen in the archive. A never-observed field may be unsupported. The archive view separates due daily requests, detail requests (including queued original downloads), historical checks, and failed or retrying source families. Counts reflect the last collector pass. A retry can also be a failure. Changing the bedroom selection preserves individual matched readings for unchanged windows for up to 90 days. Only selected sensors participate. Disabling the comparison clears its cache.
 
+## Trends and alerts
+
+With an established connection and at least one valid watch sample, HA raises a single local notification after 12 hours without a new sample. It clears on recovery. Choose 6, 12, 24 or 48 hours or turn it off in integration options. The archive-only profile disables this alert.
+
+The latest HRV, resting pulse and sleep readings use the preceding 28 calendar days as a reference, with at least seven observations. The 90 completed wake-up dates compare weekdays with weekends and training on the previous calendar day with confirmed rest days. Missing activity data stays unknown. Bedroom temperature bands use time-weighted averages in °C and show sample counts. These are descriptive associations. Monthly and yearly daily highs and distance milestones include today. Walking includes hiking. Distances are sums of complete recorded sport days and can change with corrections.
+
 ## Backup and recovery
+
+The collector checks retained FIT and ECG originals against their stored SHA-256 digests in paced batches each week and after a new export. **Archiv** shows the last complete check and mismatch count. This checks stored content. It cannot prove that the source supplied every file or that a backup will restore. A failed check never modifies originals.
 
 At startup and once per local day the integration compares visible history with hourly Recorder values and the start and end sums of daily totals. It repairs missing or changed points and verifies the result. For a full rewrite, use **Archiv → Garmin-Statistiken neu aufbauen**. Current sensors remain available during repairs. If a change would remove readings on more than seven dates, or on at least two dates covering 20% of history or of an individual measurement, the update pauses and preserves the previous cache and statistics. An empty replacement of an existing archive is also blocked. Restore the complete archive and run the rebuild after checking date ranges. The button respects both the publication profile and the deletion guard.
 

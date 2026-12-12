@@ -28,6 +28,7 @@
         "data": {
           "profile": "Profile",
           "exclude": "Excluded measurements",
+          "watch_hours": "HA notification when watch data is stale",
           "environment": "Compare bedroom conditions",
           "bedroom": "Bedroom sensors and lights"
         }

@@ -33,10 +33,12 @@ STATUS = {
     "reserve_gb": "Speicherreserve",
     "storage_state": "Speicherstatus",
     "history_status": "HA-Statistiken",
+    "integrity_status": "Integrität der Originale",
     **TIMES,
 }
 EXTRA = {
     "insights": "Vergleiche",
+    "trends": "Persönliche Trends",
     "confirmed_sleep": "Letzte bestätigte Nacht",
     "goal_progress": "Schrittziel erreicht",
     "battery_gain": "Nächtliche Veränderung",
@@ -65,7 +67,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             & (LEGACY | data.get("observed", {}).keys() | data["metrics"].keys())
         )
         if allowed:
-            keys.add("insights")
+            keys.update({"insights", "trends"})
         if "sleep_hours" in allowed:
             keys.add("confirmed_sleep")
         if {"step_goal", "steps_today"} <= allowed:
@@ -135,9 +137,11 @@ class ArchiveSensor(SensorEntity):
             self._attr_extra_state_attributes = {
                 "audit_day": publication.get("audit_day")
             }
-        elif self.key == "insights":
+        elif self.key == "integrity_status":
+            self._attr_extra_state_attributes = data["status"].get("integrity", {})
+        elif self.key in ("insights", "trends"):
             value = publication["history_status"]
-            self._attr_extra_state_attributes = publication.get("insights", {})
+            self._attr_extra_state_attributes = publication.get(self.key, {})
         elif self.key == "confirmed_sleep":
             night = data.get("night", {})
             value = night.get("hours")

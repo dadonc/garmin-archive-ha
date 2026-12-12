@@ -93,7 +93,7 @@ def diagnostics(db, today):
     status = dict(
         db.execute("""SELECT key,value FROM archive_status WHERE key IN
         ('last_sync','import_status','last_connection','last_daily','last_detail','pending_days', 'pending_daily', 'pending_details', 'pending_verification',
-         'export_result','future_sample','monitoring_clock_v1','last_error')""")
+         'integrity','integrity_error','export_result','future_sample','monitoring_clock_v1','last_error')""")
     )
     for key in (
         "pending_days",
@@ -121,6 +121,22 @@ def diagnostics(db, today):
         (today - timedelta(days=30), today - timedelta(days=30)),
     ).fetchone()[0]
     status["problems"] = issues or []
+    report = json.loads(status.pop("integrity", "{}"))
+    status["integrity"] = report
+    status["integrity_status"] = (
+        "Prüfsummenfehler"
+        if report.get("mismatches")
+        else "Prüfung fehlgeschlagen"
+        if status.get("integrity_error")
+        else "Ausstehend"
+        if not report.get("checked")
+        else "Prüfung überfällig"
+        if datetime.now(UTC) - datetime.fromisoformat(report["checked"])
+        > timedelta(days=8)
+        else "OK"
+        if report["fit"] + report["ecg"]
+        else "Keine Originale"
+    )
 
     export = status.pop("export_result", "{}")
     try:
@@ -163,6 +179,12 @@ def diagnostics(db, today):
         health = "Speicher prüfen"
     elif raw.startswith("Wiederholung") or status.get("last_error"):
         health = "Fehler"
+    elif status["integrity_status"] in (
+        "Prüfsummenfehler",
+        "Prüfung fehlgeschlagen",
+        "Prüfung überfällig",
+    ):
+        health = "Originale prüfen"
     elif status["failed_sources"] or status["retrying_sources"]:
         health = "Teilweise synchronisiert"
     elif (

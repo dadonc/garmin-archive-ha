@@ -165,6 +165,68 @@ async def run(root):
                 ] and keys == sorted(selected)
             old, keys = insights.matched(hass, {"night": (2, 99)}, selected, old)
             assert old["night"]["values"]["sensor.room"] is None
+        from custom_components.garmin_archive.trends import trends
+
+        today = date(2026, 1, 7)
+        past = [{} for _ in range(91)]
+        history = {}
+        for i in range(14):
+            past[i] = {
+                "workouts_all": i % 2,
+                "sleep_hours": 8 - i % 2,
+                "resting_heart_rate": 60,
+                "workout_km_running": 1,
+            }
+            history[str(today - timedelta(days=i + 1))] = past[i]
+        # Twelve complete pairs. Both unknown preceding days are excluded.
+        del past[13]["workouts_all"]
+        past[3]["workout_km_running"] = 3
+        room = {
+            "n": {
+                "rooms": {"sensor.t": "temperature_f"},
+                "values": {"sensor.t": [68, 0, 100]},
+            }
+        }
+        computed = trends(
+            today,
+            history,
+            {"sleep_hours": 9, "workout_km_walking": 5},
+            past,
+            room,
+            ["sensor.t"],
+            {"n": {"sleep_hours": 7}},
+        )
+        assert computed["baseline"]["sleep_hours"]["delta"] == 1.5
+        assert computed["after_training"]["sleep_hours"] == [[8, 6], [7, 6]]
+        assert [n for _, n in computed["weekdays"]["sleep_hours"]] == [10, 4]
+        assert computed["records"]["workout_km_running"][0] == [3, "2026-01-03"]
+        assert computed["milestones"]["running"]["remaining"] == 9
+        assert computed["milestones"]["walking"]["day"] == str(today)
+        assert computed["temperature"][0]["bands"][0]["low"] == 20
+        assert not computed["temperature"][0]["bands"][0]["scores"]
+        status = {
+            "last_connection": "connected",
+            "last_watch": (datetime.now(UTC) - timedelta(hours=13)).isoformat(),
+        }
+        with (
+            patch.object(
+                garmin_archive.persistent_notification, "async_create"
+            ) as create,
+            patch.object(
+                garmin_archive.persistent_notification, "async_dismiss"
+            ) as dismiss,
+        ):
+            assert not garmin_archive.watch_alert(hass, status, 0, False)
+            assert not garmin_archive.watch_alert(hass, {}, 12, False)
+            assert garmin_archive.watch_alert(hass, status, 12, False)
+            assert garmin_archive.watch_alert(hass, status, 12, True)
+            assert create.call_count == 1
+            status["last_watch"] = datetime.now(UTC).isoformat()
+            assert not garmin_archive.watch_alert(hass, status, 12, True)
+            assert dismiss.call_count == 1
+        print(
+            "Verified watch alert lifecycle, baselines, next-night pairing, records, milestones and temperature bands."
+        )
         original_read = garmin_archive.read
 
         await settled()
@@ -177,6 +239,9 @@ async def run(root):
             await recorder.async_block_till_done()
             assert await asyncio.to_thread(counts) == (0, None)
 
+        assert (
+            len(json.dumps(entry.runtime_data.publication()["trends"]).encode()) < 16000
+        )
         await erase()
         assert await hass.config_entries.async_reload(entry.entry_id)
         await settled()
@@ -193,6 +258,22 @@ async def run(root):
             len(json.dumps(entry.runtime_data.publication()["insights"]).encode())
             < 16000
         )
+        await erase()
+
+        async def next_day(*args):
+            payload = await original_read(*args)
+            if args[-1] == "current":
+                payload["day"] = str(
+                    date.fromisoformat(payload["day"]) + timedelta(days=1)
+                )
+            else:
+                assert args[-1] == "history?cursor="
+            return payload
+
+        with patch.object(garmin_archive, "read", next_day):
+            await entry.runtime_data.async_refresh()
+            await settled()
+        assert await asyncio.to_thread(counts) == (6, 12303)
         print(
             "Verified guarded recovery, automatic repair, manual rebuild, room selection and private coverage."
         )
@@ -276,6 +357,12 @@ async def run(root):
         await hass.async_block_till_done()
         await settled()
         assert "overnight_hrv" not in entry.runtime_data.data["metrics"]
+        private = entry.runtime_data.publication()["trends"]
+        assert (
+            not private["milestones"]
+            and not private["temperature"]
+            and "overnight_hrv" not in private["baseline"]
+        )
         assert await asyncio.to_thread(counts) == (6, 12303)
         print(
             "Verified withdrawals, cumulative corrections, timeout isolation and publication profile reload."

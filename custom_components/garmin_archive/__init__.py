@@ -239,6 +239,31 @@ def submit(hass, clear, pending):
             async_add_external_statistics(hass, metadata, points[offset : offset + 300])
 
 
+def watch_alert(hass, status, hours, active):
+    """Raise one local notification per outage, and clear it after recovery."""
+    stamp = status.get("last_watch")
+    if hours and (not stamp or not status.get("last_connection")):
+        return active
+    overdue = False
+    if hours:
+        try:
+            overdue = datetime.now(UTC) - datetime.fromisoformat(stamp) >= timedelta(
+                hours=hours
+            )
+        except ValueError, TypeError:
+            return active
+    if overdue and not active:
+        persistent_notification.async_create(
+            hass,
+            f"Seit mindestens {hours} Stunden fehlen neue Messwerte der Uhr. Bitte die Synchronisierung in Garmin Connect und den Archivstatus prüfen.",
+            "Garmin · Uhr prüfen",
+            "garmin_archive_watch",
+        )
+    elif not overdue and active:
+        persistent_notification.async_dismiss(hass, "garmin_archive_watch")
+    return overdue
+
+
 class ArchiveCoordinator(DataUpdateCoordinator[dict]):
     publication: Callable[[], dict]
     rebuild: Callable[[], Awaitable[None]]
@@ -250,6 +275,13 @@ async def async_setup_entry(hass, entry):
     store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
     cache = await store.async_load() or {}
     task = None
+    alert_hours = (
+        int(entry.options.get("watch_hours", "12"))
+        if entry.options.get("profile") != "archive"
+        else 0
+    )
+    alert_active = False
+    persistent_notification.async_dismiss(hass, "garmin_archive_watch")
     last = {"history_status": "Ausstehend" if allowed else "Deaktiviert"}
 
     lock = asyncio.Lock()
@@ -314,7 +346,7 @@ async def async_setup_entry(hass, entry):
                 and entry.options.get("profile", "personal") == "personal"
                 else {}
             )
-            insights, nights = await recorder.async_add_executor_job(
+            insights, nights, trends = await recorder.async_add_executor_job(
                 analyse,
                 hass,
                 days,
@@ -339,6 +371,7 @@ async def async_setup_entry(hass, entry):
             last = {
                 "history_status": "Aktuell",
                 "insights": insights,
+                "trends": trends,
                 "audit_day": str(audited),
             }
             persistent_notification.async_dismiss(hass, "garmin_archive_recovery")
@@ -360,9 +393,12 @@ async def async_setup_entry(hass, entry):
         await reconcile(coordinator.data, rebuild=True)
 
     async def refresh():
-        nonlocal task
+        nonlocal task, alert_active
         try:
             current = await read(hass, entry.data, "current")
+            alert_active = watch_alert(
+                hass, current["status"], alert_hours, alert_active
+            )
             for part in ("metrics", "observed", "latest"):
                 current[part] = {
                     key: v for key, v in current.get(part, {}).items() if key in allowed

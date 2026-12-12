@@ -81,8 +81,32 @@ views:
           **{{ label }}**　{{ (states(id) | round(2, default=states(id))) ~ ' ' ~ unit if has_value(id) else '–' }}{% if has_value(id) and day %} · {{ day[8:] }}.{{ day[5:7] }}.{{ day[:4] }}{% endif %}  {{ '\n' -}}
           {% endfor %}
       - type: markdown
+        title: Abweichung vom persönlichen Mittel
+        content: |
+          {% set baselines = state_attr('sensor.garmin_trends','baseline') or {} %}
+          {% for k,label,unit in [('overnight_hrv','HRV','ms'),('resting_heart_rate','Ruhepuls','bpm'),('sleep_hours','Schlaf','h')] if k in baselines %}
+          {% set v = baselines[k] %}
+          **{{ label }}**　{{ v.value }} {{ unit }} · {{ v.day }}  {{ '\n' -}}
+          {% if v.delta is not none %}{{ '+' if v.delta > 0 else '' }}{{ v.delta }} {{ unit }} gegenüber Ø {{ v.mean }} {{ unit }}{% else %}Noch kein Vergleich{% endif %} · n={{ v.n }}
+          {% else %}Noch keine Messungen.{% endfor %}
+
+          Die letzten 28 Kalendertage vor der Messung zählen ab sieben Werten.
+      - type: markdown
         title: Rhythmus & Aufladung
         content: "{% for attr,label in [('bedtime','Schlafbeginn'),('duration','Schlafdauer')] %}\n{% set v = state_attr('sensor.garmin_insights',attr) or [none,0] %}\n**{{ label }}**　{{ v[0] ~ ' min' if v[0] is not none else '–' }} · {{ v[1] }} Nächte  {{ '\\n' -}}\n{% endfor %}\n\nStandardabweichung über 28 Tage. Kleine Werte zeigen einen gleichmäßigeren Rhythmus.\n\n{% set g = state_attr('sensor.garmin_insights','last_gain') %}\n**Body Battery über Nacht**  \n{% if has_value('sensor.garmin_battery_gain') %}{{ states('sensor.garmin_battery_gain') }} Punkte · heute{% elif g %}{{ g[1] }} Punkte · {{ g[0] }}{% else %}Beide Grenzwerte fehlen oder sind unvollständig.{% endif %}\n"
+      - type: markdown
+        title: Schlaf unter der Woche und am Wochenende
+        content: |
+          {% set groups = state_attr('sensor.garmin_trends','weekdays') or {} %}
+          | Ø · 90 Tage | Mo–Fr | Sa–So |
+          |:--|--:|--:|
+          {%- for k,label in [('sleep_hours','Schlaf · h'),('sleep_score','Score'),('overnight_hrv','HRV · ms'),('resting_heart_rate','Ruhepuls · bpm'),('battery_gain','Aufladung')] if k in groups %}
+          | {{ label }} |{% for v,n in groups[k] %} {{ v if v is not none else '–' }} ({{ n }}) |{% endfor %}
+          {%- else %}
+          | Noch keine Werte | – | – |
+          {%- endfor %}
+
+          Der Tag des Aufwachens zählt. In Klammern steht die Zahl der Messwerte. Mittelwerte ab drei Messungen.
       - type: markdown
         title: Erholung im Vergleich
         content: |
@@ -181,6 +205,19 @@ views:
           {% set g = state_attr('sensor.garmin_insights','goals') %}
           {% if g %}In 28 Tagen **{{ g[0] }} von {{ g[1] }}** bekannten Zielen erreicht.{% endif %}
       - type: markdown
+        title: Persönliche Tagesrekorde
+        content: |
+          {% set best = state_attr('sensor.garmin_trends','records') or {} %}
+          | Höchstwert | Dieser Monat | Dieses Jahr |
+          |:--|--:|--:|
+          {%- for k,label in [('steps_today','Schritte'),('distance_today','km gesamt'),('active_minutes','Aktiv · min'),('workout_minutes_all','Training · min'),('workout_km_walking','Gehen · km'),('workout_km_running','Laufen · km')] if k in best %}
+          | {{ label }} |{% for item in best[k] %} {{ item[0] ~ ' · ' ~ item[1][8:] ~ '.' ~ item[1][5:7] ~ '.' if item else '–' }} |{% endfor %}
+          {%- else %}
+          | Noch keine Rekorde | – | – |
+          {%- endfor %}
+
+          Jeweils der beste erfasste Tag einschließlich heute. Bei Gleichstand zählt das jüngste Datum.
+      - type: markdown
         title: Bewegung im Vergleich
         content: |
           {% set means = state_attr('sensor.garmin_insights','means') or {} %}
@@ -255,6 +292,30 @@ views:
           {%- endfor %}
 
           {% if v %}{{ v['all'][0][1] }} von {{ v['days'] }} Tagen erfasst. Unvollständige Summen bleiben offen.{% endif %}
+      - type: markdown
+        title: Meilensteine · erfasste Trainingsstrecken
+        content: |
+          {% set sports = state_attr('sensor.garmin_trends','milestones') or {} %}
+          {% for k,label in [('walking','Gehen und Wandern'),('running','Laufen')] if k in sports %}
+          {% set v = sports[k] %}
+          **{{ label }}　{{ v.km }} km**  {{ '\n' -}}
+          {% if v.reached %}{{ v.reached }} km erreicht am {{ v.day }}. {% endif %}Noch {{ v.remaining }} km bis {{ v.target }} km.
+
+          {% else %}Noch keine Strecken erfasst.{% endfor %}
+          Summe der verfügbaren Tagesdistanzen im Archiv. Tage mit unvollständigen Strecken fehlen.
+      - type: markdown
+        title: Die Nacht nach dem Training
+        content: |
+          {% set groups = state_attr('sensor.garmin_trends','after_training') or {} %}
+          | Ø · 90 Tage | Mit Training | Ohne Training |
+          |:--|--:|--:|
+          {%- for k,label in [('sleep_hours','Schlaf · h'),('sleep_score','Score'),('overnight_hrv','HRV · ms'),('resting_heart_rate','Ruhepuls · bpm'),('battery_gain','Aufladung')] if k in groups %}
+          | {{ label }} |{% for v,n in groups[k] %} {{ v if v is not none else '–' }} ({{ n }}) |{% endfor %}
+          {%- else %}
+          | Noch keine Werte | – | – |
+          {%- endfor %}
+
+          Der Vortag muss eine Einheit oder ausdrücklich null Einheiten aufweisen. Der Vergleich zeigt Zusammenhänge und belegt keine Ursache. In Klammern steht die Zahl der Messwerte. Mittelwerte ab drei Messungen.
       - type: markdown
         title: Laufen · Tempo und Puls
         content: |
@@ -332,6 +393,21 @@ views:
 
           Mittelwert · gemessene Tage. Heute zählt noch nicht mit.
       - type: markdown
+        title: Schlaf nach Zimmertemperatur
+        content: |
+          {% for room in state_attr('sensor.garmin_trends','temperature') or [] %}
+          **{{ state_attr(room.entity,'friendly_name') or room.entity }}**
+
+          | Bereich °C | Ø °C | Ø Schlaf · h | Ø Score |
+          |:--|--:|--:|--:|
+          {%- for v in room.bands %}
+          | {{ v.low }} bis <{{ v.low + 2 }} | {{ v.temp }} | {{ v.hours }} ({{ v.n }}) | {{ v.score if v.score is not none else '–' }} ({{ v.scores }}) |
+          {%- endfor %}
+
+          {% else %}Noch keine Nächte mit ausreichend Temperaturdaten.{% endfor %}
+
+          Nächtliche Mittelwerte in 2-°C-Gruppen, zeitgewichtet über das tatsächliche Schlaffenster. Mindestens 90 % Zeitabdeckung. Die Zahl der Nächte steht in Klammern. Kleine Gruppen sind wenig aussagekräftig.
+      - type: markdown
         title: Schlafumgebung · 90 Tage
         content: "{% set rows = state_attr('sensor.garmin_insights','environment') or [] %}\n{% for r in rows %}\n**{{ state_attr(r.entity,'friendly_name') or r.entity }}**{% if r.events %} · Einschaltungen{% elif r.entity.startswith('light.') %} · Minuten an{% endif %}  \n{{ r.n }}/{{ r.windows }} Nächte · Ø {{ r.coverage if r.coverage is not none else '–' }} % Zeitabdeckung  \nDauer {{ r.sleep_hours[0] if r.sleep_hours[0] is not none else '–' }} (n={{ r.sleep_hours[1] }}) · Score {{ r.sleep_score[0] if r.sleep_score[0] is not none else '–' }} (n={{ r.sleep_score[1] }})\n{% else %}Noch keine passenden Schlafzimmerdaten.{% endfor %}\n\nPearson-Korrelation ab 10 Paaren mit Streuung und mindestens 90 % Zeitabdeckung je Nacht. Messwerte sind zeitgewichtet. Zusammenhänge belegen keine Ursache.\n"
       - type: statistics-graph
@@ -387,6 +463,17 @@ views:
             name: Aktivitäten in Warteschlange
           - entity: sensor.garmin_failed_sources
             name: Fehlerhafte Quellen
+      - type: markdown
+        title: Integrität der Originaldateien
+        content: |
+          {% set id = 'sensor.garmin_integrity_status' %}
+          {% set stamp = as_datetime(state_attr(id,'checked'),none) %}
+          **SHA-256**　{{ states(id) if has_value(id) else 'Ausstehend' }}
+
+          {% if stamp %}{{ as_local(stamp).strftime('%d.%m.%Y · %H:%M') }}  {{ '\n' -}}
+          {{ state_attr(id,'fit') }} FIT · {{ state_attr(id,'ecg') }} EKG · **{{ state_attr(id,'mismatches') }} Abweichungen**{% endif %}
+
+          Wöchentlich und nach einem neuen Export. Die Prüfung umfasst die zum Prüfzeitpunkt gespeicherten Originale. Bei Abweichungen Sicherung und Quelle prüfen.
       - type: markdown
         title: Abgleich mit Home Assistant
         content: |

@@ -806,6 +806,28 @@ def reliability():
         assert db.execute(
             "SELECT attempts,problem FROM workout_download WHERE problem IS NOT NULL"
         ).fetchone() == (1, "BadZipFile")
+        from integrity import audit_originals, verify
+
+        with db.transaction(force_rollback=True):
+            checked = verify(db, lambda _: None)
+            assert checked["fit"] > 0 and checked["mismatches"] == 0
+            db.execute("INSERT INTO ecg_original VALUES('broken',%s)", (b"fixture",))
+            db.execute("DELETE FROM archive_status WHERE key='integrity'")
+            audit_originals(db, lambda _: None)
+            audit_originals(
+                db, lambda _: (_ for _ in ()).throw(AssertionError("premature rescan"))
+            )
+            report = diagnostics(db, today)
+            assert (
+                report["integrity_status"] == "Prüfsummenfehler"
+                and report["integrity"]["mismatches"] == 1
+            )
+            assert db.execute(
+                "SELECT content FROM ecg_original WHERE digest='broken'"
+            ).fetchone() == (b"fixture",)
+        print(
+            "Verified original file checksums and detection of a damaged ECG without modification."
+        )
         from collector import record_queues
 
         record_queues(db, today, 0, 3, 5)

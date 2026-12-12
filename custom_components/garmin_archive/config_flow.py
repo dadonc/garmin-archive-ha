@@ -96,6 +96,16 @@ class PublicationOptions(OptionsFlow):
                             "multiple": True,
                         }
                     ),
+                    vol.Optional(
+                        "watch_hours", default=opts.get("watch_hours", "12")
+                    ): SelectSelector(
+                        {
+                            "options": [
+                                {"value": str(n), "label": f"{n} h" if n else "Aus"}
+                                for n in (0, 6, 12, 24, 48)
+                            ]
+                        }
+                    ),
                     vol.Required(
                         "environment", default=opts.get("environment", True)
                     ): bool,

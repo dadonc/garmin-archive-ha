@@ -1,3 +1,8 @@
+# 0.5.0
+
+- Notify locally when watch data goes stale. Show personal baselines, sleep by weekday and after training, temperature bands, record days and distance milestones.
+- Audit SHA-256 checksums of retained FIT and ECG originals weekly and after imports. Report counts and mismatches without exposing files.
+
 # 0.4.1
 
 - Check selected Recorder history at startup and daily, repair missing points and totals, and guard against partial archive restores. Add a manual statistics rebuild.

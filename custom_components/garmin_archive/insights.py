@@ -9,6 +9,7 @@ from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.helpers import area_registry, device_registry, entity_registry
 
 from .metrics import SPORTS
+from .trends import trends
 
 ENVIRONMENT = {
     "temperature",
@@ -90,6 +91,12 @@ def bedrooms(hass, options):
                 "master bedroom",
             ):
                 continue
+        if kind == "temperature":
+            unit = state.attributes.get("unit_of_measurement")
+            if unit not in ("°C", "°F"):
+                continue
+            if unit == "°F":
+                kind = "temperature_f"
         found[key] = str(kind)
     return found
 
@@ -309,50 +316,54 @@ def analyse(hass, days, current, rooms, old, zone, allowed):
         return [values[i : i + 7] for i in range(0, len(values), 7)]
 
     cells, missing = coverage(days, current, past, allowed)
-    return {
-        "means": output,
-        "runs": [
-            [
-                label,
-                round(1000 / row["last_running_speed"]),
-                round(row["last_running_avg_hr"]),
-            ]
-            for label, row in sorted(days.items(), reverse=True)
-            if row.get("workouts_running") == 1
-            and row.get("last_running_speed", 0) > 0
-            and row.get("last_running_avg_hr", 0) > 0
-        ][:6],
-        "last_training": next(
-            (
-                label
+    return (
+        {
+            "means": output,
+            "runs": [
+                [
+                    label,
+                    round(1000 / row["last_running_speed"]),
+                    round(row["last_running_avg_hr"]),
+                ]
                 for label, row in sorted(days.items(), reverse=True)
-                if row.get("workouts_all", 0) > 0
+                if row.get("workouts_running") == 1
+                and row.get("last_running_speed", 0) > 0
+                and row.get("last_running_avg_hr", 0) > 0
+            ][:6],
+            "last_training": next(
+                (
+                    label
+                    for label, row in sorted(days.items(), reverse=True)
+                    if row.get("workouts_all", 0) > 0
+                ),
+                None,
             ),
-            None,
-        ),
-        "last_gain": next(
-            (
-                [label, gain(row)]
-                for label, row in sorted(days.items(), reverse=True)
-                if gain(row) is not None
+            "last_gain": next(
+                (
+                    [label, gain(row)]
+                    for label, row in sorted(days.items(), reverse=True)
+                    if gain(row) is not None
+                ),
+                None,
             ),
-            None,
-        ),
-        "streak": streak + int(goal(now) is True),
-        "goals": [hits[:28].count(True), 28 - hits[:28].count(None)],
-        "activity": grid(
-            ["·" if v is None else "🟩" if v else "🟨" for v in reversed(hits[:56])]
-        ),
-        "coverage": grid(cells),
-        "missing": missing,
-        "volume": volume,
-        "bedtime": [
-            round(pstdev(bedtimes)) if len(bedtimes) > 1 else None,
-            len(bedtimes),
-        ],
-        "duration": [
-            round(pstdev(durations)) if len(durations) > 1 else None,
-            len(durations),
-        ],
-        "environment": correlations(cache, keys, records),
-    }, cache
+            "streak": streak + int(goal(now) is True),
+            "goals": [hits[:28].count(True), 28 - hits[:28].count(None)],
+            "activity": grid(
+                ["·" if v is None else "🟩" if v else "🟨" for v in reversed(hits[:56])]
+            ),
+            "coverage": grid(cells),
+            "missing": missing,
+            "volume": volume,
+            "bedtime": [
+                round(pstdev(bedtimes)) if len(bedtimes) > 1 else None,
+                len(bedtimes),
+            ],
+            "duration": [
+                round(pstdev(durations)) if len(durations) > 1 else None,
+                len(durations),
+            ],
+            "environment": correlations(cache, keys, records),
+        },
+        cache,
+        trends(today, days, now, past, cache, keys, records),
+    )

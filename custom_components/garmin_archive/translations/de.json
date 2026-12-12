@@ -28,6 +28,7 @@
         "data": {
           "profile": "Profil",
           "exclude": "Messwerte ausschließen",
+          "watch_hours": "HA-Hinweis bei fehlenden Uhrdaten",
           "environment": "Schlafumgebung auswerten",
           "bedroom": "Schlafzimmer · Sensoren und Licht"
         }
