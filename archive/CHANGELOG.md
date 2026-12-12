@@ -1,3 +1,7 @@
+# 0.3.6
+
+Calculate awake and asleep stress summaries from signed wellness FIT samples and dated sleep windows. Check daily totals and each field against exported summaries before automatic publication. Datenabdeckung shows the comparison counts and method used each day.
+
 # 0.3.5
 
 Select additional reference dates with complete intensity windows. When a daily input is missing, verify a uniquely recoverable minute count from Garmin’s weekly mean separately.

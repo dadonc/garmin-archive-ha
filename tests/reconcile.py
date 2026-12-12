@@ -1,6 +1,8 @@
 """Verify an overlapping export and a later cloud correction in a disposable archive."""
 
+import io
 import os
+import struct
 import tempfile
 import zipfile
 from datetime import UTC, date, datetime
@@ -549,4 +551,178 @@ with connect() as db:
     assert dates == [(start + timedelta(days=6),), (start + timedelta(days=9),)]
 print(
     "Verified reference dates with complete intensity windows and idempotent scheduling."
+)
+
+# Midnight closes the preceding minute. Transient awake stages and naps
+# do not change the main sleep interval used for a stress summary.
+from pilot_fixture import compute_crc, message
+from stress import KEYS, calculate
+from stress_sync import compare_day, fit_points, stress_jobs
+
+levels = [25, 26, 50, 51, 75, 76, -1, -2]
+points = [(60 * i, n) for i, n in enumerate(levels + levels, 1)]
+whole = {
+    "averageStressLevel": 51,
+    "maxStressLevel": 76,
+    "stressDuration": 600,
+    "restStressDuration": 120,
+    "lowStressDuration": 240,
+    "mediumStressDuration": 240,
+    "highStressDuration": 120,
+    "activityStressDuration": 120,
+    "uncategorizedStressDuration": 120,
+}
+window = (0, 960, (60, 480), (1020, 2000))
+result, _ = calculate([(0, 100), *points, points[0]], *window, whole)
+assert set(result) == set(KEYS) and len(result) == 18
+assert result["average_stress_asleep"] == 51 and result["max_stress_awake"] == 76
+assert result["stress_activity_minutes_awake"] == 1
+assert result["stress_uncategorized_minutes_asleep"] == 1
+assert result["stress_stress_minutes_asleep"] == 5
+assert not calculate(points[:-1], *window, whole)[0]
+assert not calculate([*points, (60, 1)], *window, whole)[0]
+assert not calculate(points, 0, 960, (60, 480), None, whole)[0]
+assert (
+    calculate(
+        [(60, 0), (120, 0)],
+        0,
+        120,
+        (60, 90),
+        None,
+        {
+            "maxStressLevel": 0,
+            "averageStressLevel": 0,
+            "stressDuration": 0,
+            "restStressDuration": 120,
+        },
+        today=True,
+    )[0]["average_stress_awake"]
+    == 0
+)
+
+
+# Exercise the SDK's signed field decoding and a midnight upload split across two ZIPs.
+def stress_file(rows):
+    payload = message(0, 227, [(0, "h", 0x83), (1, "I", 0x86)], rows)
+    content = struct.pack("<BBHI4s", 12, 0x10, 2100, len(payload), b".FIT") + payload
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(
+            "wellness.fit", content + struct.pack("<H", compute_crc(content))
+        )
+    return fit_points(buf.getvalue())
+
+
+midnight = datetime(2021, 6, 2, tzinfo=UTC)
+start_ts = int(midnight.timestamp()) - 960
+offset = start_ts - int(datetime(1989, 12, 31, tzinfo=UTC).timestamp())
+records = [(level, offset + stamp) for stamp, level in points]
+probe = date(2021, 6, 1)
+next_day = probe + timedelta(days=1)
+inputs = {
+    ("get_stats", probe): {
+        **whole,
+        "calendarDate": str(probe),
+        "wellnessStartTimeGmt": start_ts - 86400 + 960,
+        "wellnessEndTimeGmt": int(midnight.timestamp()),
+    },
+    ("download_health_snapshot", probe): stress_file(records[:-1]),
+    ("download_health_snapshot", next_day): stress_file(records[-2:]),
+}
+for day, bounds in zip((probe, next_day), window[2:], strict=True):
+    inputs["get_sleep_data", day] = {
+        "calendarDate": str(day),
+        "sleepStartTimestampGMT": (start_ts + bounds[0]) * 1000,
+        "sleepEndTimestampGMT": (start_ts + bounds[1]) * 1000,
+    }
+assert (
+    compare_day(lambda method, day: inputs[method, day], probe, next_day)[0] == result
+)
+
+late_window = (0, 960, (60, 480), (840, 2200))
+common, _ = calculate(points, *late_window, whole)
+assert "max_stress_asleep" in common and "stress_high_minutes_asleep" not in common
+evening, _ = calculate(
+    points,
+    *late_window,
+    {**whole, "measurableAwakeDuration": 300, "measurableAsleepDuration": 420},
+)
+assert (
+    evening["stress_high_minutes_asleep"] == 2
+    and "stress_high_minutes_awake" not in evening
+)
+assert evening["max_stress_awake"] == 75
+assert (
+    calculate(
+        points,
+        *late_window,
+        {**whole, "measurableAwakeDuration": 360, "measurableAsleepDuration": 360},
+    )[0]
+    == result
+)
+
+# A replay counts once. A disagreement suppresses only the affected metric.
+with connect() as db:
+    origin = date(2021, 6, 1)
+    target = origin + timedelta(days=4)
+    db.execute("INSERT INTO checked_day VALUES(%s,now())", (target,))
+    for i in range(4):
+        d = origin + timedelta(days=i)
+        db.execute(
+            "INSERT INTO source_record VALUES(%s,'sleep',%s,'{}')",
+            ("stress-sleep-" + str(i), d),
+        )
+        if i < 3:
+            db.execute(
+                "INSERT INTO summary_value SELECT %s,key,'export',now(),value FROM jsonb_each(%s)",
+                (d, Jsonb(result)),
+            )
+    db.execute("DELETE FROM archive_status WHERE key='stress_reference_export'")
+    assert {
+        origin,
+        origin + timedelta(days=1),
+        origin + timedelta(days=2),
+        target,
+    } <= set(stress_jobs(db, target))
+    stress_jobs(db, target)
+    db.execute(
+        "UPDATE stress_day SET readings=%s, checked=now() WHERE day BETWEEN %s AND %s",
+        (Jsonb(result), origin, target),
+    )
+    assert db.execute(
+        "SELECT count(*) FROM stress_evidence WHERE verified AND tested=3"
+    ).fetchone() == (18,)
+    assert (
+        projection(db, since=target, until=target)[0]["metrics"][
+            "average_stress_asleep"
+        ]
+        == 51
+    )
+    db.execute(
+        """UPDATE stress_day SET readings=readings || '{"average_stress_asleep":52}' WHERE day=%s""",
+        (origin,),
+    )
+    assert db.execute(
+        "SELECT count(*) FROM stress_evidence WHERE verified"
+    ).fetchone() == (17,)
+    assert (
+        "average_stress_asleep"
+        not in projection(db, since=target, until=target)[0]["metrics"]
+    )
+    assert (
+        projection(db, since=origin, until=origin)[0]["metrics"][
+            "average_stress_asleep"
+        ]
+        == 51
+    )
+    db.execute(
+        "UPDATE stress_day SET expires=now()-interval '1 minute' WHERE day=%s",
+        (target,),
+    )
+    assert (
+        "max_stress_asleep"
+        not in projection(db, since=target, until=target)[0]["metrics"]
+    )
+print(
+    "Verified signed stress categories, ambiguous nights, input gaps and per-field publication."
 )

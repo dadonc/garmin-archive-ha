@@ -25,8 +25,26 @@ CREATE TABLE IF NOT EXISTS source_field(family text, path text, disposition text
 CREATE TABLE IF NOT EXISTS family_check(day date, family text, checked timestamptz DEFAULT now(), result text NOT NULL, PRIMARY KEY(day,family));
 CREATE TABLE IF NOT EXISTS ecg_record(id text PRIMARY KEY, recorded timestamptz NOT NULL, document jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS ecg_original(digest text PRIMARY KEY, content bytea NOT NULL);
+CREATE TABLE IF NOT EXISTS stress_day(
+    day date PRIMARY KEY, checked timestamptz, result text, readings jsonb, expires timestamptz);
+CREATE OR REPLACE VIEW stress_comparison AS
+ SELECT s.day,v.metric,s.result,s.readings->v.metric=v.value AS matched
+ FROM stress_day s JOIN summary_value v ON v.day=s.day AND v.source='export'
+ WHERE s.readings ? v.metric AND s.expires IS NULL;
+CREATE OR REPLACE VIEW stress_evidence AS
+ SELECT metric, count(*) AS tested, count(*) FILTER (WHERE matched) AS matches,
+        count(*)>=3 AND bool_and(matched) AS verified
+ FROM stress_comparison GROUP BY metric;
 CREATE OR REPLACE VIEW metric_days AS
- SELECT DISTINCT ON (day,metric) day,metric,value,source,measured FROM summary_value
+ SELECT DISTINCT ON (day,metric) day,metric,value,source,measured FROM (
+    SELECT day,metric,value,source,measured FROM summary_value
+    UNION ALL
+    SELECT s.day,r.key,r.value,'api_samples',s.checked
+    FROM stress_day s CROSS JOIN LATERAL jsonb_each(s.readings) r
+    JOIN stress_evidence e ON e.metric=r.key AND e.verified
+    WHERE (s.expires IS NULL OR s.expires>now())
+      AND NOT EXISTS(SELECT FROM day_source d WHERE d.day=s.day AND d.source='export')
+ ) candidates
  ORDER BY day,metric,(source='cloud') DESC,(source='api_samples'),measured DESC,source;
 
 CREATE TABLE IF NOT EXISTS export_activity_day(day date PRIMARY KEY);

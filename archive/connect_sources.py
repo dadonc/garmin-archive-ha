@@ -432,10 +432,13 @@ ACCOUNT = {
 }
 
 
-def sync_sources(client, today, pause=time.sleep):
+def sync_sources(client, today, pause=time.sleep, *, stress_inputs=None):
     def read(method, *args):
         pause(1)
-        return getattr(client, method)(*args)
+        data = getattr(client, method)(*args)
+        if method == "download_health_snapshot" and stress_inputs is not None:
+            stress_inputs[method, args[0]] = data
+        return data
 
     with connect() as db:
         # Revisit a known recording once, including sparse data absent in the past two days.

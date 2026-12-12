@@ -17,6 +17,7 @@ from importer import fit_data, import_export, sample_rows, sleep_samples
 from metrics import CLOUD_READERS
 from observations import api_seen, observation_time, observe
 from remote import collect_family, family_gaps
+from stress_sync import sync_stress
 
 from archive import (
     ZONE,
@@ -184,6 +185,7 @@ def fetch_day(client, day, *, pause=time.sleep):
             (day,),
         )
         mark(db, "last_sync", datetime.now(UTC).isoformat())
+    return {("get_stats", stamp): stats, ("get_sleep_data", stamp): nights}
 
 
 def backfill_days(end, first, pilot_days):
@@ -298,10 +300,13 @@ def run():
             pending.extend(
                 day for day in backfill if day not in synced and day not in complete
             )
+            stress_inputs = {}
             for day in pending[:24]:
                 with connect() as db:
                     mark(db, "import_status", f"Synchronisiere {day}")
-                fetch_day(client, day)
+                inputs = fetch_day(client, day)
+                if day in recent:
+                    stress_inputs.update(inputs)
                 time.sleep(5)
             for day in recent:
                 for family in CLOUD_READERS:
@@ -325,7 +330,8 @@ def run():
                                 """INSERT INTO family_check(day,family,result) VALUES(%s,%s,'abgefragt') ON CONFLICT(day,family) DO UPDATE SET result=excluded.result,checked=now()""",
                                 (day, name),
                             )
-            sync_sources(client, today)
+            sync_sources(client, today, stress_inputs=stress_inputs)
+            stress_pending = sync_stress(client, today, stress_inputs)
             gaps = []
             if first and mode == "full":
                 with connect() as db:
@@ -343,7 +349,9 @@ def run():
                     else "Historischer Import",
                 )
             delay = 60
-            time.sleep(30 if pending or gaps or checks_pending else 300)
+            time.sleep(
+                30 if pending or gaps or checks_pending or stress_pending else 300
+            )
         except Exception as err:  # noqa: BLE001 - keep the unattended sync worker running
             # Provider errors can contain account details. Only log the exception type.
             LOG.warning("Import will resume: %s", type(err).__name__)

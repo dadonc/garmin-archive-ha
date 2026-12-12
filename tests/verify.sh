@@ -74,6 +74,7 @@ for version in "$minimum" 2026.11.3 2026.12.2; do
     -v "$work/data/summary.key:/test-key:ro" \
     "ghcr.io/home-assistant/raspberrypi4-64-homeassistant:$version" /test/ha_pilot.py /component /test-key
 done
+"${compose[@]}" cp "$root/tests/pilot_fixture.py" archive:/opt/archive/pilot_fixture.py
 "${compose[@]}" cp "$root/tests/reconcile.py" archive:/opt/archive/test_reconcile.py
 "${compose[@]}" exec -T archive python /opt/archive/test_reconcile.py
 "${compose[@]}" exec -T -u postgres archive pg_dump -Fc garmin > archive.dump
@@ -87,6 +88,7 @@ content="select jsonb_agg(to_jsonb(snapshot) order by source, val::text) from (
   union all select 'sample', to_jsonb(s) from sample s
   union all select 'event', to_jsonb(e) from summary_event e
   union all select 'value', to_jsonb(v) from summary_value v
+  union all select 'stress', to_jsonb(s) from stress_day s
   union all select 'ecg', to_jsonb(r) from ecg_record r
   union all select 'checkpoint', to_jsonb(i) from imported_file i
 ) snapshot"

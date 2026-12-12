@@ -321,6 +321,9 @@ def generate(folder, prefix):
                 """WITH vals AS (SELECT day,key FROM ha_daily CROSS JOIN LATERAL jsonb_object_keys(metrics) key)
             SELECT c.label AS Messwert,'sensor.garmin_'||c.metric AS Entität,c.family AS Familie,
             CASE WHEN proof.metric IS NOT NULL THEN 'Automatisch · API bestätigt'
+                 WHEN EXISTS(SELECT FROM stress_evidence e WHERE e.metric=c.metric AND e.verified) THEN 'Automatisch · aus Stressminuten und Schlafzeiten'
+                 WHEN EXISTS(SELECT FROM stress_evidence e WHERE e.metric=c.metric AND e.matches<e.tested) THEN 'Export · Stressberechnung weicht ab'
+                 WHEN EXISTS(SELECT FROM stress_evidence e WHERE e.metric=c.metric) THEN 'Stressberechnung · weitere Vergleiche nötig'
                  WHEN EXISTS(SELECT 1 FROM api_boundary_proof p WHERE p.metric=c.metric GROUP BY p.metric HAVING count(*)>=2) THEN 'Automatisch · aus API-Messpunkten'
                  WHEN EXISTS(SELECT 1 FROM api_total_check p WHERE p.metric=c.metric OR (c.metric='fitness_age_vigorous_minutes' AND p.metric='fitness_age_minutes_from_weekly_mean') GROUP BY p.metric HAVING count(*)>=2 AND bool_and(p.matched)) THEN 'Automatisch · aus API-Trainingsdaten berechnet'
                  WHEN c.metric LIKE 'workout%' THEN 'Automatisch · aus Aktivitäten berechnet'
@@ -364,6 +367,23 @@ def generate(folder, prefix):
                 "API-Vergleich mit dem Export",
                 """SELECT c.label AS Messwert,t.metric AS Schlüssel,t.day AS Referenztag,coalesce(t.result,'Ausstehend') AS Ergebnis,t.requests AS Abrufe
                 FROM api_field_check t JOIN metric_catalog c USING(metric) ORDER BY 1,3""",
+                "table",
+            ),
+            panel(
+                "Stress wach und im Schlaf · Vergleich mit dem Export",
+                """SELECT c.label AS Messwert, e.matches AS Identisch, e.tested AS Verglichen,
+                CASE WHEN e.verified THEN 'Automatisch' WHEN e.matches<e.tested THEN 'Abweichung' ELSE 'Prüfung läuft' END AS Berechnung
+                FROM metric_catalog c LEFT JOIN stress_evidence e USING(metric)
+                WHERE c.metric LIKE '%stress%_awake' OR c.metric LIKE '%stress%_asleep' ORDER BY 1""",
+                "table",
+            ),
+            panel(
+                "Stress · Berechnung je Tag",
+                """SELECT s.day AS Datum,coalesce(s.result,'Ausstehend') AS Verfahren,
+                (SELECT count(*) FROM jsonb_object_keys(s.readings)) AS Berechnet,
+                count(c.metric) AS Verglichen, count(c.metric) FILTER(WHERE c.matched) AS Identisch,
+                s.checked AS Geprüft FROM stress_day s LEFT JOIN stress_comparison c USING(day)
+                GROUP BY s.day ORDER BY s.day DESC""",
                 "table",
             ),
             panel(

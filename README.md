@@ -19,6 +19,12 @@ The collector requests each new recorded workout's original FIT file. The covera
 
 Before selecting `full`, measure the change in app disk use, HA history, peak temporary space for the buffered upload and nested archives and automatic backup size. Budget for local retention, one year of growth and a 25% free-space reserve. The full import writes per-file checkpoints, then fills cloud dates at a paced rate. `cloud_start` overrides the starting date. Historical detail varies by Garmin device, export format, and the cloud's archive availability. Unknown fields and intervals stay empty. A missing detailed stream can coexist with a complete daily total. Unplugging a data disk while the database is running can cause corruption.
 
+### Awake and asleep stress
+
+The collector checks up to twelve dates across the imported history using fresh Connect wellness files, sleep times and whole-day stress totals. Each field needs three exact dated matches and zero discrepancies before automatic publication. Original export values take priority. **Datenabdeckung** shows the comparison counts and the daily calculation status.
+
+The watch timestamps each stress minute at its end. After checking the daily buckets, average and maximum, the collector compares the main sleep window with a second possibility that includes the next night's minutes before midnight. When measured awake and asleep durations cannot resolve the choice, only fields identical under both interpretations qualify. Missing files, sleep windows and unverified buckets leave gaps. Current-day readings are provisional until the day closes and the following sleep window arrives. The hourly collector revisits the previous two days.
+
 ## Backup and recovery
 
 The local PostgreSQL 15 cluster, Grafana state, credentials and Garmin session are in app data. HAOS takes a cold app backup. Include the app in HA backups. Anyone with access to an unencrypted backup can recover these data. Keep the original ZIP separately. Restore the matching app backup on an isolated HA installation before relying on recovery.
