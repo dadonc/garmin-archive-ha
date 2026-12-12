@@ -1,3 +1,9 @@
+# 0.6.0
+
+- Track expected FIT and ECG originals independently of stored payloads. Flag missing files and checksum errors separately.
+- Separate local app failures, collector delays, Connect issues, missing summaries and watch inactivity. Show free space above the reserve and warn when space runs low.
+- Compare recovery after meeting or missing the previous day's personal step goal. Add cumulative daily steps and distance alongside recorded workout milestones.
+
 # 0.5.0
 
 - Notify locally when watch data goes stale. Show personal baselines, sleep by weekday and after training, temperature bands, record days and distance milestones.

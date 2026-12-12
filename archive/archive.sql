@@ -79,6 +79,27 @@ CREATE TABLE IF NOT EXISTS summary_snapshot(metric text PRIMARY KEY, value jsonb
 
 
 CREATE TABLE IF NOT EXISTS original_fit(digest text PRIMARY KEY, content bytea NOT NULL);
+
+-- The expected set must survive removal or replacement of a binary row.
+CREATE TABLE IF NOT EXISTS original_inventory(
+    kind text NOT NULL CHECK (kind IN ('fit','ecg')), digest text NOT NULL,
+    PRIMARY KEY(kind,digest));
+CREATE OR REPLACE FUNCTION remember_original() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO original_inventory(kind,digest) VALUES(TG_ARGV[0],NEW.digest) ON CONFLICT DO NOTHING;
+    RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER remember_fit AFTER INSERT OR UPDATE OF digest ON original_fit
+    FOR EACH ROW EXECUTE FUNCTION remember_original('fit');
+CREATE OR REPLACE TRIGGER remember_ecg AFTER INSERT OR UPDATE OF digest ON ecg_original
+    FOR EACH ROW EXECUTE FUNCTION remember_original('ecg');
+INSERT INTO original_inventory SELECT 'fit',digest FROM original_fit ON CONFLICT DO NOTHING;
+INSERT INTO original_inventory SELECT 'ecg',digest FROM ecg_original ON CONFLICT DO NOTHING;
+-- Retain pre-migration counts as a lower bound even if a loss predates the inventory.
+INSERT INTO archive_status(key,value)
+    SELECT 'original_floor',coalesce((SELECT value FROM archive_status WHERE key='integrity'),'{}')
+    ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS source_record(digest text PRIMARY KEY, family text NOT NULL, day date, document jsonb NOT NULL);
 CREATE INDEX IF NOT EXISTS source_record_day ON source_record(family,day);
 

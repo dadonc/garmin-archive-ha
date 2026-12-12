@@ -1,6 +1,7 @@
 """Read the household summary API and reconcile completed Garmin days into Recorder."""
 
 import asyncio
+import contextlib
 import logging
 import re
 from collections import Counter, defaultdict
@@ -239,29 +240,108 @@ def submit(hass, clear, pending):
             async_add_external_statistics(hass, metadata, points[offset : offset + 300])
 
 
-def watch_alert(hass, status, hours, active):
-    """Raise one local notification per outage, and clear it after recovery."""
-    stamp = status.get("last_watch")
-    if hours and (not stamp or not status.get("last_connection")):
-        return active
-    overdue = False
-    if hours:
-        try:
-            overdue = datetime.now(UTC) - datetime.fromisoformat(stamp) >= timedelta(
-                hours=hours
+SYNC_LABELS = {
+    "app": "Archiv nicht erreichbar",
+    "collector": "Datensammler prüfen",
+    "login": "Anmeldung erforderlich",
+    "cloud": "Garmin Connect prüfen",
+    "daily": "Tagesdaten fehlen",
+    "waiting": "Warte auf Daten",
+    "watch": "Warte auf Uhr",
+    "ok": "Aktuell",
+}
+SYNC_HELP = {
+    "app": "Home Assistant erhält keine Antwort vom Archiv. App-Status und lokale Verbindung prüfen.",
+    "collector": "Der Datensammler meldet einen Fehler oder bleibt aus. Protokoll der Garmin-App prüfen.",
+    "login": "Bitte die Anmeldung bei Garmin Connect im Archiv prüfen.",
+    "cloud": "Der Datensammler erreicht Garmin Connect nicht zuverlässig. Verbindung und Abruflimits prüfen.",
+    "daily": "Garmin Connect ist erreichbar, aber die Tagesdaten fehlen. Den Tagesabruf im Archiv prüfen.",
+}
+
+
+class ArchiveAlerts:
+    """Keep one local notification per issue, including across entry setup retries."""
+
+    def __init__(self):
+        self.active = {}
+        self.pending = {}
+
+    def update(self, hass, key, reason, title="", message="", *, delay=False):
+        if reason and delay and self.pending.get(key) != reason:
+            self.pending[key] = reason
+            # A watch warning must not linger when a different stage is failing.
+            reason = None
+        else:
+            self.pending[key] = reason
+        if self.active.get(key) == reason:
+            return
+        identifier = f"{DOMAIN}_{key}"
+        if reason:
+            persistent_notification.async_create(
+                hass, message, "Garmin · " + title, identifier
             )
-        except ValueError, TypeError:
-            return active
-    if overdue and not active:
-        persistent_notification.async_create(
+        else:
+            persistent_notification.async_dismiss(hass, identifier)
+        self.active[key] = reason
+
+    def check(self, hass, status, hours, enabled):
+        if not enabled:
+            for key in ("watch", "storage", "integrity"):
+                self.update(hass, key, None)
+            return
+        reason = "app" if status is None else status.get("sync_reason", "waiting")
+        issue = reason if hours and reason in SYNC_HELP else None
+        if issue:
+            self.update(
+                hass, "watch", issue, SYNC_LABELS[issue], SYNC_HELP[issue], delay=True
+            )
+        else:
+            overdue = False
+            if (
+                hours
+                and reason in ("ok", "watch")
+                and status
+                and status.get("last_watch")
+            ):
+                with contextlib.suppress(TypeError, ValueError):
+                    overdue = datetime.now(UTC) - datetime.fromisoformat(
+                        status["last_watch"]
+                    ) >= timedelta(hours=hours)
+            self.update(
+                hass,
+                "watch",
+                ("watch", hours) if overdue else None,
+                "Uhr prüfen",
+                f"Seit mindestens {hours} Stunden fehlen neue Messwerte der Uhr. Garmin Connect und der Tagesabruf sind erreichbar. Bitte die Synchronisierung der Uhr prüfen.",
+            )
+        if status is None:
+            return
+        disk = status.get("storage_state")
+        self.update(
             hass,
-            f"Seit mindestens {hours} Stunden fehlen neue Messwerte der Uhr. Bitte die Synchronisierung in Garmin Connect und den Archivstatus prüfen.",
-            "Garmin · Uhr prüfen",
-            "garmin_archive_watch",
+            "storage",
+            disk if disk and disk != "OK" else None,
+            "Speicher prüfen",
+            "Im Archiv liegen weniger als 2 GiB über der Speicherreserve. Vor Import oder Update freien Platz prüfen.",
+            delay=disk == "Vor Update Platz prüfen",
         )
-    elif not overdue and active:
-        persistent_notification.async_dismiss(hass, "garmin_archive_watch")
-    return overdue
+        integrity = status.get("integrity_status")
+        report = status.get("integrity", {})
+        self.update(
+            hass,
+            "integrity",
+            integrity
+            if integrity
+            in (
+                "Originale fehlen",
+                "Prüfsummenfehler",
+                "Prüfung überfällig",
+                "Prüfung fehlgeschlagen",
+            )
+            else None,
+            "Originaldateien prüfen",
+            f"{integrity}. {report.get('missing', 0)} fehlende Dateien und {report.get('mismatches', 0)} Prüfsummenfehler. Sicherung und Quellen prüfen.",
+        )
 
 
 class ArchiveCoordinator(DataUpdateCoordinator[dict]):
@@ -275,13 +355,9 @@ async def async_setup_entry(hass, entry):
     store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
     cache = await store.async_load() or {}
     task = None
-    alert_hours = (
-        int(entry.options.get("watch_hours", "12"))
-        if entry.options.get("profile") != "archive"
-        else 0
-    )
-    alert_active = False
-    persistent_notification.async_dismiss(hass, "garmin_archive_watch")
+    alerts = hass.data.setdefault(DOMAIN + "_alerts", ArchiveAlerts())
+    alert_hours = int(entry.options.get("watch_hours", "12"))
+    enabled = entry.options.get("profile") != "archive"
     last = {"history_status": "Ausstehend" if allowed else "Deaktiviert"}
 
     lock = asyncio.Lock()
@@ -393,12 +469,10 @@ async def async_setup_entry(hass, entry):
         await reconcile(coordinator.data, rebuild=True)
 
     async def refresh():
-        nonlocal task, alert_active
+        nonlocal task
         try:
             current = await read(hass, entry.data, "current")
-            alert_active = watch_alert(
-                hass, current["status"], alert_hours, alert_active
-            )
+            alerts.check(hass, current["status"], alert_hours, enabled)
             for part in ("metrics", "observed", "latest"):
                 current[part] = {
                     key: v for key, v in current.get(part, {}).items() if key in allowed
@@ -414,6 +488,7 @@ async def async_setup_entry(hass, entry):
                 coordinator.history_task = task
             return current
         except (ClientError, TimeoutError, KeyError, ValueError) as err:
+            alerts.check(hass, None, alert_hours, enabled)
             raise UpdateFailed(
                 f"Garmin archive unavailable ({type(err).__name__})"
             ) from err

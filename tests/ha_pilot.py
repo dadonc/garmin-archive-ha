@@ -173,6 +173,9 @@ async def run(root):
         for i in range(14):
             past[i] = {
                 "workouts_all": i % 2,
+                "steps_today": 8000,
+                "step_goal": 8000 if i % 2 else 9000,
+                "distance_today": 2.5,
                 "sleep_hours": 8 - i % 2,
                 "resting_heart_rate": 60,
                 "workout_km_running": 1,
@@ -180,6 +183,9 @@ async def run(root):
             history[str(today - timedelta(days=i + 1))] = past[i]
         # Twelve complete pairs. Both unknown preceding days are excluded.
         del past[13]["workouts_all"]
+        del past[13]["steps_today"]
+        past[12]["step_goal"] = 0
+        del past[10]["step_goal"]
         past[3]["workout_km_running"] = 3
         room = {
             "n": {
@@ -190,7 +196,7 @@ async def run(root):
         computed = trends(
             today,
             history,
-            {"sleep_hours": 9, "workout_km_walking": 5},
+            {"sleep_hours": 9, "workout_km_walking": 5, "steps_today": 6000},
             past,
             room,
             ["sensor.t"],
@@ -198,6 +204,50 @@ async def run(root):
         )
         assert computed["baseline"]["sleep_hours"]["delta"] == 1.5
         assert computed["after_training"]["sleep_hours"] == [[8, 6], [7, 6]]
+        assert computed["after_goal"]["sleep_hours"] == [[8, 6], [7, 4]]
+        daily = computed["daily_milestones"]
+        assert daily["steps_today"] == {
+            "steps": 110000,
+            "days": 14,
+            "reached": 100000,
+            "day": "2026-01-06",
+            "target": 250000,
+            "remaining": 140000,
+        }
+        assert (
+            daily["distance_today"]["km"] == 35
+            and daily["distance_today"]["remaining"] == 15
+        )
+        from custom_components.garmin_archive.trends import progress
+
+        assert (
+            progress(
+                {"a": {"steps_today": 999999}, "b": {"steps_today": 1}},
+                "steps_today",
+                steps=True,
+            )["target"]
+            == 2000000
+        )
+        assert (
+            progress({"a": {"distance_today": 2000}}, "distance_today")["target"]
+            == 2500
+        )
+        assert progress({"a": {"distance_today": 0}}, "distance_today")["day"] is None
+        assert progress({"a": {}}, "distance_today") is None
+        assert (
+            progress(
+                {"a": {"distance_today": 2.7}, "b": {"distance_today": 2.3}},
+                "distance_today",
+            )["day"]
+            == "b"
+        )
+        assert (
+            progress(
+                {"a": {"distance_today": 2.6}, "b": {"distance_today": 2.3}},
+                "distance_today",
+            )["day"]
+            is None
+        )
         assert [n for _, n in computed["weekdays"]["sleep_hours"]] == [10, 4]
         assert computed["records"]["workout_km_running"][0] == [3, "2026-01-03"]
         assert computed["milestones"]["running"]["remaining"] == 9
@@ -205,7 +255,8 @@ async def run(root):
         assert computed["temperature"][0]["bands"][0]["low"] == 20
         assert not computed["temperature"][0]["bands"][0]["scores"]
         status = {
-            "last_connection": "connected",
+            "sync_reason": "watch",
+            "last_connection": datetime.now(UTC).isoformat(),
             "last_watch": (datetime.now(UTC) - timedelta(hours=13)).isoformat(),
         }
         with (
@@ -216,14 +267,41 @@ async def run(root):
                 garmin_archive.persistent_notification, "async_dismiss"
             ) as dismiss,
         ):
-            assert not garmin_archive.watch_alert(hass, status, 0, False)
-            assert not garmin_archive.watch_alert(hass, {}, 12, False)
-            assert garmin_archive.watch_alert(hass, status, 12, False)
-            assert garmin_archive.watch_alert(hass, status, 12, True)
-            assert create.call_count == 1
+            alerts = garmin_archive.ArchiveAlerts()
+            alerts.check(hass, status, 0, True)
+            alerts.check(hass, {}, 12, True)
+            alerts.check(hass, status, 12, False)
+            assert not create.called
+            alerts.check(hass, status, 12, True)
+            alerts.check(hass, status, 12, True)
+            assert create.call_count == 1 and "Uhr prüfen" in create.call_args.args[2]
+            for i, reason in enumerate(
+                ("cloud", "collector", "login", "daily", "app"), start=1
+            ):
+                payload = {**status, "sync_reason": reason} if reason != "app" else None
+                alerts.check(hass, payload, 12, True)
+                assert create.call_count == i
+                alerts.check(hass, payload, 12, True)
+                assert (
+                    create.call_count == i + 1
+                    and garmin_archive.SYNC_LABELS[reason] in create.call_args.args[2]
+                )
             status["last_watch"] = datetime.now(UTC).isoformat()
-            assert not garmin_archive.watch_alert(hass, status, 12, True)
-            assert dismiss.call_count == 1
+            alerts.check(hass, status, 12, True)
+            assert not alerts.active["watch"] and dismiss.called
+            status.update(
+                storage_state="Vor Update Platz prüfen",
+                integrity_status="Originale fehlen",
+                integrity={"missing": 1},
+            )
+            alerts.check(hass, status, 12, True)
+            assert alerts.active["integrity"] and not alerts.active.get("storage")
+            alerts.check(hass, status, 12, True)
+            assert alerts.active["storage"]
+            alerts.check(
+                hass, {"integrity_status": "OK", "storage_state": "OK"}, 12, True
+            )
+            assert not any(alerts.active.values())
         print(
             "Verified watch alert lifecycle, baselines, next-night pairing, records, milestones and temperature bands."
         )
@@ -360,6 +438,8 @@ async def run(root):
         private = entry.runtime_data.publication()["trends"]
         assert (
             not private["milestones"]
+            and "steps_today" in private["daily_milestones"]
+            and "overnight_hrv" not in private["after_goal"]
             and not private["temperature"]
             and "overnight_hrv" not in private["baseline"]
         )

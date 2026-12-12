@@ -6,11 +6,12 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 
-from . import selected
+from . import SYNC_LABELS, selected
 from .insights import gain
 from .metrics import DOMAIN, LEGACY, METRICS, OCCASIONAL
 
 TIMES = {
+    "collector_heartbeat": "Datensammler",
     "last_sync": "Letzte Synchronisierung",
     "last_connection": "Garmin-Verbindung",
     "last_watch": "Letzte Aufzeichnung",
@@ -19,6 +20,8 @@ TIMES = {
 }
 STATUS = {
     "health": "Archivzustand",
+    "sync_status": "Datenabruf",
+    "headroom_gb": "Über der Speicherreserve",
     "import_status": "Importstatus",
     "pending_daily": "Offene Tagesabfragen",
     "pending_details": "Offene Detailabfragen",
@@ -47,6 +50,7 @@ UNITS = {
     "database_mb": "MiB",
     "growth_mb": "MiB/d",
     "free_gb": "GiB",
+    "headroom_gb": "GiB",
     "reserve_gb": "GiB",
     "goal_progress": "%",
     "confirmed_sleep": "h",
@@ -132,6 +136,8 @@ class ArchiveSensor(SensorEntity):
         value = data["status"].get(self.key)
         if self.key in TIMES and value:
             value = datetime.fromisoformat(value)
+        elif self.key == "sync_status":
+            value = SYNC_LABELS.get(data["status"].get("sync_reason"))
         elif self.key == "history_status":
             value = publication["history_status"]
             self._attr_extra_state_attributes = {

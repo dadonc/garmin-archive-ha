@@ -205,6 +205,17 @@ views:
           {% set g = state_attr('sensor.garmin_insights','goals') %}
           {% if g %}In 28 Tagen **{{ g[0] }} von {{ g[1] }}** bekannten Zielen erreicht.{% endif %}
       - type: markdown
+        title: Meilensteine · Alltag
+        content: |
+          {% set totals = state_attr('sensor.garmin_trends','daily_milestones') or {} %}
+          {% for key,unit in [('steps_today','Schritte'),('distance_today','km')] if key in totals %}
+          {% set v = totals[key] %}
+          **{{ v.steps if key=='steps_today' else v.km }} {{ unit }}** · {{ v.days }} Tage  {{ '\n' -}}
+          {% if v.reached %}{{ v.reached }} {{ unit }} erreicht am {{ v.day }}. {% endif %}Noch {{ v.remaining }} {{ unit }} bis {{ v.target }} {{ unit }}.
+
+          {% else %}Noch keine Tageswerte verfügbar.{% endfor %}
+          Alle erfassten Tageswerte einschließlich heute. Trainingsstrecken werden nicht zusätzlich addiert. Fehlende Tage bleiben offen.
+      - type: markdown
         title: Persönliche Tagesrekorde
         content: |
           {% set best = state_attr('sensor.garmin_trends','records') or {} %}
@@ -304,6 +315,19 @@ views:
           {% else %}Noch keine Strecken erfasst.{% endfor %}
           Summe der verfügbaren Tagesdistanzen im Archiv. Tage mit unvollständigen Strecken fehlen.
       - type: markdown
+        title: Die Nacht nach dem Schrittziel
+        content: |
+          {% set groups = state_attr('sensor.garmin_trends','after_goal') or {} %}
+          | Ø · 90 Tage | Ziel erreicht | Ziel verfehlt |
+          |:--|--:|--:|
+          {%- for k,label in [('sleep_hours','Schlaf · h'),('sleep_score','Score'),('overnight_hrv','HRV · ms'),('resting_heart_rate','Ruhepuls · bpm'),('battery_gain','Aufladung')] if k in groups %}
+          | {{ label }} |{% for v,n in groups[k] %} {{ v if v is not none else '–' }} ({{ n }}) |{% endfor %}
+          {%- else %}
+          | Noch keine Paare | – | – |
+          {%- endfor %}
+
+          Es zählt das persönliche Schrittziel am Tag vor dem Aufwachen. Tage ohne Schrittwert oder Zielangabe bleiben offen. In Klammern steht die Zahl der Messwerte. Mittelwerte ab drei Werten. Der Vergleich belegt keine Ursache.
+      - type: markdown
         title: Die Nacht nach dem Training
         content: |
           {% set groups = state_attr('sensor.garmin_trends','after_training') or {} %}
@@ -314,6 +338,8 @@ views:
           {%- else %}
           | Noch keine Werte | – | – |
           {%- endfor %}
+
+          {% if groups.get('sleep_hours') and groups['sleep_hours'][0][1] < 3 %}Zu wenige Nächte nach aufgezeichnetem Training. Der Schrittzielvergleich berücksichtigt auch Alltagsbewegung.{% endif %}
 
           Der Vortag muss eine Einheit oder ausdrücklich null Einheiten aufweisen. Der Vergleich zeigt Zusammenhänge und belegt keine Ursache. In Klammern steht die Zahl der Messwerte. Mittelwerte ab drei Messungen.
       - type: markdown
@@ -443,6 +469,10 @@ views:
             name: Archiv
           - entity: sensor.garmin_history_status
             name: HA-Statistiken
+          - entity: sensor.garmin_sync_status
+            name: Datenabruf
+          - entity: sensor.garmin_collector_heartbeat
+            name: Datensammler
           - entity: sensor.garmin_last_connection
             name: Garmin Connect
           - entity: sensor.garmin_last_watch
@@ -473,7 +503,13 @@ views:
           {% if stamp %}{{ as_local(stamp).strftime('%d.%m.%Y · %H:%M') }}  {{ '\n' -}}
           {{ state_attr(id,'fit') }} FIT · {{ state_attr(id,'ecg') }} EKG · **{{ state_attr(id,'mismatches') }} Abweichungen**{% endif %}
 
-          Wöchentlich und nach einem neuen Export. Die Prüfung umfasst die zum Prüfzeitpunkt gespeicherten Originale. Bei Abweichungen Sicherung und Quelle prüfen.
+          {% if state_attr(id,'missing') is not none %}
+          **Fehlende Originale**　{{ state_attr(id,'missing') }}  {{ '\n' -}}
+          FIT　{{ state_attr(id,'missing_fit') }} von {{ state_attr(id,'expected_fit') }} fehlen  {{ '\n' -}}
+          EKG　{{ state_attr(id,'missing_ecg') }} von {{ state_attr(id,'expected_ecg') }} fehlen
+          {% endif %}
+
+          Bestandsabgleich bei jedem Abruf. SHA-256 wöchentlich und nach einem neuen Export. Bei Abweichungen Sicherung und Quelle prüfen.
       - type: markdown
         title: Abgleich mit Home Assistant
         content: |
@@ -525,3 +561,5 @@ views:
             name: Freier Platz
           - entity: sensor.garmin_reserve_gb
             name: Reserve
+          - entity: sensor.garmin_headroom_gb
+            name: Über der Reserve

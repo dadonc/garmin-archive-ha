@@ -28,7 +28,7 @@
         "data": {
           "profile": "Profil",
           "exclude": "Messwerte ausschließen",
-          "watch_hours": "HA-Hinweis bei fehlenden Uhrdaten",
+          "watch_hours": "Uhr ohne Daten · Aus deaktiviert alle Synchronisierungshinweise",
           "environment": "Schlafumgebung auswerten",
           "bedroom": "Schlafzimmer · Sensoren und Licht"
         }

@@ -94,6 +94,7 @@ content="select jsonb_agg(to_jsonb(snapshot) order by source, val::text) from (
   union all select 'stress', to_jsonb(s) from stress_day s
   union all select 'ecg', to_jsonb(r) from ecg_record r
   union all select 'checkpoint', to_jsonb(i) from imported_file i
+  union all select 'expected', to_jsonb(i) from original_inventory i
 ) snapshot"
 expected=$("${compose[@]}" exec -T -u postgres archive psql -XAt -d garmin -c "$content")
 test -n "$expected"

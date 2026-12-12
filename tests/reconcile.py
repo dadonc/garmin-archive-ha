@@ -806,7 +806,72 @@ def reliability():
         assert db.execute(
             "SELECT attempts,problem FROM workout_download WHERE problem IS NOT NULL"
         ).fetchone() == (1, "BadZipFile")
+        from hashlib import sha256
+
+        from collector import fault
         from integrity import audit_originals, verify
+        from publication import sync_reason
+
+        now = datetime.now(UTC)
+        old = (now - timedelta(hours=13)).isoformat()
+        state = {
+            "last_watch": old,
+            "last_connection": now.isoformat(),
+            "last_daily": now.isoformat(),
+            "collector_heartbeat": now.isoformat(),
+        }
+        assert sync_reason(state, now) == "watch"
+        assert sync_reason(dict(state, last_connection=old), now) == "cloud"
+        assert sync_reason(dict(state, last_daily=old), now) == "daily"
+        assert (
+            sync_reason(dict(state, last_connection=old, collector_heartbeat=old), now)
+            == "collector"
+        )
+        assert sync_reason(dict(state, collector_fault="login"), now) == "login"
+        assert (
+            sync_reason(
+                dict(
+                    state,
+                    collector_fault="cloud",
+                    collector_heartbeat=(now - timedelta(minutes=55)).isoformat(),
+                ),
+                now,
+            )
+            == "cloud"
+        )
+        assert fault(TimeoutError()) == "cloud" and fault(ValueError()) == "collector"
+        with db.transaction(force_rollback=True):
+            for table, kind in (("original_fit", "fit"), ("ecg_original", "ecg")):
+                payload = b"inventory-test"
+                digest = sha256(payload).hexdigest()
+                db.execute(f"INSERT INTO {table} VALUES(%s,%s)", (digest, payload))
+                db.execute("DELETE FROM archive_status WHERE key='integrity'")
+                audit_originals(db, lambda _: None)
+                before = diagnostics(db, today)["integrity"]
+                assert (
+                    before["missing"] == 0
+                    and before["expected_" + kind] == before[kind]
+                )
+                db.execute(f"DELETE FROM {table} WHERE digest=%s", (digest,))
+                different = b"alternate"
+                db.execute(
+                    f"INSERT INTO {table} VALUES(%s,%s)",
+                    (sha256(different).hexdigest(), different),
+                )
+                report = diagnostics(db, today)
+                assert report["integrity_status"] == "Originale fehlen"
+                assert (
+                    report["integrity"]["missing_" + kind] == 1
+                    and report["integrity"]["mismatches"] == 0
+                )
+                db.execute("DELETE FROM archive_status WHERE key='integrity'")
+                audit_originals(db, lambda _: None)
+                assert diagnostics(db, today)["integrity"]["missing"] == 1
+                db.execute(f"INSERT INTO {table} VALUES(%s,%s)", (digest, payload))
+                assert diagnostics(db, today)["integrity"]["missing"] == 0
+        print(
+            "Verified missing originals despite same-count replacement, re-audit, restoration and upstream sync failure classification."
+        )
 
         with db.transaction(force_rollback=True):
             checked = verify(db, lambda _: None)
@@ -835,6 +900,7 @@ def reliability():
         assert backlog["failed_sources"] >= 1 and backlog["retrying_sources"] >= 1
         assert backlog["pending_details"] >= 4 and backlog["pending_verification"] >= 5
         assert backlog["health"] != "Aktuell"
+        db.execute("DELETE FROM archive_status WHERE key='collector_fault'")
         db.execute(
             "UPDATE archive_status SET value='Aktuell' WHERE key='import_status'"
         )

@@ -9,7 +9,7 @@ from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.helpers import area_registry, device_registry, entity_registry
 
 from .metrics import SPORTS
-from .trends import trends
+from .trends import goal, trends
 
 ENVIRONMENT = {
     "temperature",
@@ -259,13 +259,6 @@ def analyse(hass, days, current, rooms, old, zone, allowed):
             values.append([round(fmean(group), 2) if group else None, len(group)])
         if values[-1][1]:
             output[key] = values
-
-    def goal(row):
-        return (
-            row["steps_today"] >= row["step_goal"]
-            if row.get("step_goal", 0) > 0 and "steps_today" in row
-            else None
-        )
 
     hits = [goal(row) for row in past]
     streak = next((i for i, v in enumerate(hits) if not v), len(hits))

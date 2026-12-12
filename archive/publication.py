@@ -5,6 +5,8 @@ import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from integrity import inventory
+
 MIB = 1024**2
 
 
@@ -88,12 +90,42 @@ def prune_uploads(directory, now, completed):
             f.unlink(missing_ok=True)
 
 
+def sync_reason(status, now):
+    """Check each stage in order. Never blame the watch for an upstream outage."""
+
+    def old(key, minutes):
+        stamp = status.get(key)
+        return bool(
+            stamp and now - datetime.fromisoformat(stamp) > timedelta(minutes=minutes)
+        )
+
+    fault = status.get("collector_fault")
+    # Provider backoff may deliberately sleep for up to an hour.
+    if old("collector_heartbeat", 75 if fault else 30):
+        return "collector"
+    if fault:
+        return fault
+    if not status.get("last_connection"):
+        return "waiting"
+    if old("last_connection", 120):
+        return "cloud"
+    if (
+        "daily" in status.get("problems", [])
+        or not status.get("last_daily")
+        or old("last_daily", 120)
+    ):
+        return "daily"
+    if not status.get("last_watch"):
+        return "waiting"
+    return "watch" if old("last_watch", 180) else "ok"
+
+
 def diagnostics(db, today):
     free, reserve = budget()
     status = dict(
         db.execute("""SELECT key,value FROM archive_status WHERE key IN
         ('last_sync','import_status','last_connection','last_daily','last_detail','pending_days', 'pending_daily', 'pending_details', 'pending_verification',
-         'integrity','integrity_error','export_result','future_sample','monitoring_clock_v1','last_error')""")
+         'integrity','integrity_error','original_floor','collector_heartbeat','collector_fault','export_result','future_sample','monitoring_clock_v1','last_error')""")
     )
     for key in (
         "pending_days",
@@ -122,9 +154,12 @@ def diagnostics(db, today):
     ).fetchone()[0]
     status["problems"] = issues or []
     report = json.loads(status.pop("integrity", "{}"))
+    report.update(inventory(db, json.loads(status.pop("original_floor", "{}"))))
     status["integrity"] = report
     status["integrity_status"] = (
-        "Prüfsummenfehler"
+        "Originale fehlen"
+        if report["missing"]
+        else "Prüfsummenfehler"
         if report.get("mismatches")
         else "Prüfung fehlgeschlagen"
         if status.get("integrity_error")
@@ -165,6 +200,7 @@ def diagnostics(db, today):
     status["growth_mb"] = round(growth[0] / MIB, 2) if growth else None
     status["free_gb"] = round(free / 1024**3, 2)
     status["reserve_gb"] = round(reserve / 1024**3, 2)
+    status["headroom_gb"] = round((free - reserve) / 1024**3, 2)
     status["storage_state"] = (
         "Reserve unterschritten"
         if free < reserve
@@ -172,14 +208,20 @@ def diagnostics(db, today):
         if free - reserve < 2 * 1024**3
         else "OK"
     )
+    status["sync_reason"] = reason = sync_reason(status, datetime.now(UTC))
     raw = status.get("import_status", "")
-    if "Anmeldung" in raw or "Authentication" in raw:
+    if reason == "collector":
+        health = "Datensammler prüfen"
+    elif reason == "login" or "Anmeldung" in raw or "Authentication" in raw:
         health = "Anmeldung erforderlich"
     elif free < reserve:
         health = "Speicher prüfen"
+    elif reason == "cloud":
+        health = "Garmin Connect prüfen"
     elif raw.startswith("Wiederholung") or status.get("last_error"):
         health = "Fehler"
     elif status["integrity_status"] in (
+        "Originale fehlen",
         "Prüfsummenfehler",
         "Prüfung fehlgeschlagen",
         "Prüfung überfällig",
@@ -197,15 +239,11 @@ def diagnostics(db, today):
         health = "Import läuft"
     elif raw.startswith("Synchronisiere"):
         health = raw
-    elif not status.get("last_connection") or datetime.now(
-        UTC
-    ) - datetime.fromisoformat(status["last_connection"]) > timedelta(hours=2):
-        health = "Verbindung prüfen"
-    elif not status.get("last_daily") or datetime.now(UTC) - datetime.fromisoformat(
-        status["last_daily"]
-    ) > timedelta(hours=2):
+    elif reason == "daily":
         health = "Tagesdaten fehlen"
-    elif not measure or datetime.now(UTC) - measure > timedelta(hours=3):
+    elif reason == "waiting":
+        health = "Warte auf Daten"
+    elif reason == "watch":
         health = "Warte auf Uhr"
     else:
         health = "Aktuell"

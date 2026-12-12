@@ -78,37 +78,58 @@ def best_days(today, days):
     return result
 
 
+def progress(days, key, *, steps=False):
+    """Use whole steps or millimetres. Recompute from known dates after a correction."""
+    scale = 1 if steps else 1000000
+    markers = (
+        (10000, 50000, 100000, 250000, 500000, 1000000)
+        if steps
+        else (5, 10, 25, 50, 100, 250, 500)
+    )
+    total = known = 0
+    reached = reached_day = None
+    target = markers[0]
+    for day, row in sorted(days.items()):
+        if key not in row or row[key] < 0:
+            continue
+        known += 1
+        total += round(row[key] * scale)
+        if total >= target * scale:
+            reached_day = day
+            whole = total // scale
+            if whole >= markers[-1]:
+                reached = whole // markers[-1] * markers[-1]
+                target = reached + markers[-1]
+            else:
+                target = next(value for value in markers if value > whole)
+                reached = markers[markers.index(target) - 1]
+    if not known:
+        return None
+    return {
+        "steps" if steps else "km": total if steps else round(total / scale, 3),
+        "reached": reached,
+        "day": reached_day,
+        "target": target,
+        "remaining": target - total
+        if steps
+        else round((target * scale - total) / scale, 3),
+        "days": known,
+    }
+
+
 def milestones(days):
     result = {}
     for sport in ("walking", "running"):
-        key = "workout_km_" + sport
-        total = 0.0
-        reached = None
-        reached_day = None
-        target = 5
-        for day, row in sorted(days.items()):
-            if row.get(key, 0) <= 0:
-                continue
-            total += row[key]
-            km = round(total, 6)
-            if km >= target:
-                reached_day = day
-                if km >= 500:
-                    reached = floor(km / 500) * 500
-                    target = reached + 500
-                else:
-                    markers = (5, 10, 25, 50, 100, 250, 500)
-                    target = next(value for value in markers if value > km)
-                    reached = markers[markers.index(target) - 1]
-        if total:
-            result[sport] = {
-                "km": round(total, 3),
-                "reached": reached,
-                "day": reached_day,
-                "target": target,
-                "remaining": round(target - total, 3),
-            }
+        item = progress(days, "workout_km_" + sport)
+        if item and item["km"]:
+            result[sport] = item
     return result
+
+
+def goal(row):
+    if row.get("step_goal", 0) > 0 and "steps_today" in row:
+        return row["steps_today"] >= row["step_goal"]
+    return None
 
 
 def temperature(cache, keys, records):
@@ -155,9 +176,13 @@ def trends(today, days, now, past, cache, keys, records):
     history = {**days, str(today): now}
     weekdays = ([], [])
     training = ([], [])
+    activity = ([], [])
     for age, row in enumerate(past[:90], start=1):
         wake = today - timedelta(days=age)
         weekdays[int(wake.weekday() >= 5)].append(row)
+        success = goal(past[age])
+        if success is not None:
+            activity[int(not success)].append(row)
         before = past[age].get("workouts_all")
         if before is not None:
             training[int(before == 0)].append(row)
@@ -165,6 +190,12 @@ def trends(today, days, now, past, cache, keys, records):
         "baseline": baseline(history),
         "weekdays": compare(weekdays, RECOVERY[:3]),
         "after_training": compare(training, RECOVERY),
+        "after_goal": compare(activity, RECOVERY),
+        "daily_milestones": {
+            key: item
+            for key in ("steps_today", "distance_today")
+            if (item := progress(history, key, steps=key == "steps_today")) is not None
+        },
         "records": best_days(today, history),
         "milestones": milestones(history),
         "temperature": temperature(cache, keys, records),

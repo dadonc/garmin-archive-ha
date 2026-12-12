@@ -20,6 +20,23 @@ def verify(db, pause=time.sleep):
     return counts
 
 
+def inventory(db, floor):
+    """Count by identity, not just quantity. Keep all digests inside PostgreSQL."""
+    result = {}
+    for kind, known, missing in db.execute("""
+        SELECT 'fit',count(*),count(*) FILTER(WHERE f.digest IS NULL)
+        FROM original_inventory i LEFT JOIN original_fit f USING(digest) WHERE i.kind='fit'
+        UNION ALL
+        SELECT 'ecg',count(*),count(*) FILTER(WHERE e.digest IS NULL)
+        FROM original_inventory i LEFT JOIN ecg_original e USING(digest) WHERE i.kind='ecg'
+    """):
+        expected = max(known, floor.get(kind, 0))
+        result["expected_" + kind] = expected
+        result["missing_" + kind] = expected - known + missing
+    result["missing"] = result["missing_fit"] + result["missing_ecg"]
+    return result
+
+
 def audit_originals(db, pause=time.sleep):
     values = dict(
         db.execute("""SELECT key,value FROM archive_status WHERE key IN
@@ -28,7 +45,8 @@ def audit_originals(db, pause=time.sleep):
     last = json.loads(values.get("integrity", "{}"))
     signature = values.get("export_signature", "")
     if (
-        last.get("checked")
+        last.get("inventory_version") == 1
+        and last.get("checked")
         and values.get("integrity_export") == signature
         and (
             timedelta(0)
@@ -38,6 +56,7 @@ def audit_originals(db, pause=time.sleep):
     ):
         return
     report = verify(db, pause)
+    report["inventory_version"] = 1
     report["checked"] = datetime.now(UTC).isoformat()
     mark(db, "integrity", json.dumps(report))
     mark(db, "integrity_export", signature)

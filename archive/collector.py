@@ -15,6 +15,7 @@ from connect_sources import http_status, sync_sources
 from field_checks import EXTRA, plan_checks, run_checks, supplements
 from garminconnect import (
     GarminConnectAuthenticationError,
+    GarminConnectConnectionError,
     GarminConnectTooManyRequestsError,
 )
 from importer import fit_data, import_export, sample_rows, sleep_samples
@@ -534,6 +535,26 @@ def collect(client, today, mode):
     )
 
 
+def fault(error):
+    code = http_status(error)
+    if isinstance(error, GarminConnectAuthenticationError) or code == 401:
+        return "login"
+    if (
+        isinstance(
+            error,
+            (
+                GarminConnectConnectionError,
+                GarminConnectTooManyRequestsError,
+                TimeoutError,
+                ConnectionError,
+            ),
+        )
+        or code
+    ):
+        return "cloud"
+    return "collector"
+
+
 def run():
     from garminconnect import Garmin
 
@@ -547,6 +568,7 @@ def run():
         try:
             mode = os.environ["EXPORT_MODE"]
             with connect() as db:
+                mark(db, "collector_heartbeat", datetime.now(UTC).isoformat())
                 if not db.execute(
                     "SELECT 1 FROM archive_status WHERE key='monitoring_clock_v1'"
                 ).fetchone():
@@ -579,6 +601,7 @@ def run():
             tokens = Path(os.environ["TOKEN_DIR"])
             if not any(tokens.glob("*.json")):
                 with connect() as db:
+                    mark(db, "collector_fault", "login")
                     mark(db, "import_status", "Garmin-Anmeldung ausstehend")
                 time.sleep(30)
                 continue
@@ -586,6 +609,9 @@ def run():
                 client = Garmin()
                 client.login(str(tokens))
             busy = collect(Cycle(client), today, mode)
+            with connect() as db:
+                mark(db, "collector_heartbeat", datetime.now(UTC).isoformat())
+                db.execute("DELETE FROM archive_status WHERE key='collector_fault'")
             delay = 60
             time.sleep(180 if busy else 300)
         except Exception as err:  # noqa: BLE001 - supervise the worker across provider errors
@@ -594,6 +620,8 @@ def run():
                 delay = max(delay, 900)
             try:
                 with connect() as db:
+                    mark(db, "collector_heartbeat", datetime.now(UTC).isoformat())
+                    mark(db, "collector_fault", fault(err))
                     mark(db, "import_status", f"Wiederholung: {type(err).__name__}")
             except Exception as offline:  # noqa: BLE001 - diagnostics must not terminate the worker
                 LOG.warning("Archive offline: %s", type(offline).__name__)
