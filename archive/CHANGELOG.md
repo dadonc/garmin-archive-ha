@@ -1,3 +1,12 @@
+# 0.8.1
+
+- Shorten German labels, setup instructions and sync alerts. Sort the metric selector by display name.
+- Fit the import form to phone screens and keep the storage estimate visible before upload.
+- Use shorter Grafana headings and show running pace in min/km.
+- Attach the measurement date to daily activity and goal sensors so dashboards can distinguish older readings after midnight.
+
+Update the app and integration, then refresh the native dashboard YAML.
+
 # 0.8.0
 
 - Separate delayed watch uploads, missing measurements, delayed daily summaries and older retries. Explain when the upload time is unavailable.

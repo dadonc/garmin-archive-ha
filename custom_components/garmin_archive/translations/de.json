@@ -4,7 +4,7 @@
       "user": {
         "title": "Garmin Archiv",
         "data": {
-          "host": "Interner App-Hostname",
+          "host": "App-Hostname",
           "token": "Schlüssel für Zusammenfassungen"
         }
       },
@@ -23,12 +23,12 @@
   "options": {
     "step": {
       "init": {
-        "title": "Veröffentlichung",
+        "title": "Datenfreigabe",
         "description": "Das Profil begrenzt neue Sensorwerte und Statistiken in HA. Frühere Daten bleiben erhalten. Ohne Auswahl werden im persönlichen Profil geeignete Sensoren aus dem Schlafzimmer verwendet.",
         "data": {
           "profile": "Profil",
           "exclude": "Messwerte ausschließen",
-          "watch_hours": "Uhr ohne Daten · Aus deaktiviert alle Synchronisierungshinweise",
+          "watch_hours": "Warnen nach Datenpause",
           "environment": "Schlafumgebung auswerten",
           "bedroom": "Schlafzimmer · Sensoren und Licht"
         }

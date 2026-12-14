@@ -85,7 +85,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error(413)
                 return self.send(estimate(int(raw), *limits()))
             return self.send(
-                f"""<!doctype html><meta charset=utf-8><title>Garmin einrichten</title>
+                f"""<!doctype html><html lang="de"><meta charset=utf-8>
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Garmin einrichten</title>
+            <style>
+            code {{ overflow-wrap: anywhere }}
+            @media (max-width: 480px) {{
+                form, label {{ display: grid; gap: 6px; min-width: 0 }}
+                form {{ margin-block: 12px }}
+                input, button {{ min-width: 0; max-width: 100%; min-height: 44px; font-size: 16px }}
+            }}
+            </style>
             <h1>Garmin einrichten</h1><p>{html.escape(login_status)}</p>
             <form method=post><input type=hidden name=nonce value="{NONCE}">
             <label>E-Mail <input type=email name=email></label> <label>Passwort <input name=password type=password></label>
@@ -93,8 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             <label>MFA-Code <input name=code autocomplete=one-time-code></label><button>Bestätigen</button></form>
             <p><a href="setup">Status aktualisieren</a></p>
             <h2>Historischer Import</h2><form id=upload><label>Garmin-Export <input required id=archive type=file accept=".zip"></label>
-            <button id=submit-archive disabled>Export importieren</button></form>
-            <p id=plan role=status>ZIP auswählen, um den Platzbedarf vor dem Hochladen zu schätzen.</p>
+            <button id=submit-archive disabled>Import starten</button></form>
+            <p id=plan role=status>ZIP wählen · Platz wird vor dem Upload geprüft.</p>
             <p id=result role=status></p>
             <script>
             const picker=document.getElementById("archive"), start=document.getElementById("submit-archive");
@@ -134,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
                 }}
                 catch {{result.textContent="Verbindung unterbrochen. Bitte erneut versuchen.";}}
                 finally {{picker.disabled=false;picker.value="";}}
-            }};</script><details><summary>Schlüssel für die HA-Integration</summary>
+            }};</script><details><summary>HA-Integrationsschlüssel</summary>
             <code>{html.escape(os.environ["SUMMARY_KEY"])}</code></details><p><a href="./">Grafana öffnen</a></p>""",
                 "text/html; charset=utf-8",
             )

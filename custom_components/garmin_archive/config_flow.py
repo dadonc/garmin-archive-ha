@@ -90,8 +90,11 @@ class PublicationOptions(OptionsFlow):
                     ): SelectSelector(
                         {
                             "options": [
-                                {"value": key, "label": f"{info[0]} ({key})"}
-                                for key, info in sorted(METRICS.items())
+                                {"value": key, "label": info[0]}
+                                for key, info in sorted(
+                                    METRICS.items(),
+                                    key=lambda item: item[1][0].casefold(),
+                                )
                             ],
                             "multiple": True,
                         }
@@ -101,7 +104,12 @@ class PublicationOptions(OptionsFlow):
                     ): SelectSelector(
                         {
                             "options": [
-                                {"value": str(n), "label": f"{n} h" if n else "Aus"}
+                                {
+                                    "value": str(n),
+                                    "label": f"{n}h"
+                                    if n
+                                    else "Aus · alle Sync-Hinweise deaktiviert",
+                                }
                                 for n in (0, 6, 12, 24, 48)
                             ]
                         }

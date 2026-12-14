@@ -109,12 +109,37 @@ async def run(root):
         ]:
             for card in view["cards"]:
                 if card["type"] == "markdown":
-                    if card["title"] == "Korrekturen":
+                    if card.get("title") == "Tagesziel":
+                        # The sensor rounds to one decimal before the card rounds to percent.
+                        for steps, percent in (
+                            (9999, "100.0"),
+                            (9990, "99.9"),
+                            (10000, "100.0"),
+                        ):
+                            values = {
+                                "sensor.garmin_steps_today": str(steps),
+                                "sensor.garmin_step_goal": "10000",
+                                "sensor.garmin_goal_progress": percent,
+                            }
+                            preview = Template(card["content"], hass).async_render(
+                                {"states": values.get}, parse_result=False, strict=True
+                            )
+                            if steps < 10000:
+                                assert "Fast 100 %" in preview and "▱" in preview
+                                assert (
+                                    "Noch 1 Schritt"
+                                    if steps == 9999
+                                    else "Noch 10 Schritte"
+                                ) in preview
+                            else:
+                                assert "Fast" not in preview and "▰" * 20 in preview
+                                assert "Ziel erreicht" in preview
+                    if card.get("title") == "Korrekturen":
                         corrections_template = Template(card["content"], hass)
                     rendered = Template(card["content"], hass).async_render(
                         parse_result=False, strict=True
                     )
-                    assert rendered.strip(), card["title"]
+                    assert rendered.strip(), card.get("title", view["title"])
         from homeassistant.util import dt as dt_util
 
         for label, hours in (("2026-03-29", 23), ("2026-10-25", 25)):
@@ -329,6 +354,7 @@ async def run(root):
             alerts.check(hass, status, 12, True)
             alerts.check(hass, status, 12, True)
             assert create.call_count == 1 and "Uhr prüfen" in create.call_args.args[2]
+            assert "Seit mindestens 12h" in create.call_args.args[1]
             for reason in ("measurements", "summary", "unknown_upload"):
                 alerts.check(hass, {**status, "sync_reason": reason}, 12, True)
                 assert garmin_archive.STALE_HELP[reason] in create.call_args.args[1]
@@ -536,6 +562,16 @@ async def run(root):
         )
         flow = await hass.config_entries.options.async_init(entry.entry_id)
         assert flow["type"] == "form"
+        options = flow["data_schema"].schema
+        metrics = options["exclude"].config["options"]
+        assert {m["value"]: m["label"] for m in metrics} == {
+            key: spec[0] for key, spec in garmin_archive.METRICS.items()
+        }
+        assert len({m["label"].casefold() for m in metrics}) == len(metrics)
+        assert options["watch_hours"].config["options"][0] == {
+            "value": "0",
+            "label": "Aus · alle Sync-Hinweise deaktiviert",
+        }
         await hass.config_entries.options.async_configure(
             flow["flow_id"], user_input={"profile": "household", "environment": False}
         )

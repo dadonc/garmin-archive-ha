@@ -254,9 +254,9 @@ SYNC_LABELS = {
     "ok": "Aktuell",
 }
 STALE_HELP = {
-    "watch": "Uhr prüfen. Der letzte Geräteupload liegt ebenfalls zurück. Bei getragener Uhr die Synchronisierung in Garmin Connect prüfen.",
-    "unknown_upload": "Der Zeitpunkt des Geräteuploads ist unbekannt. Die Kontosynchronisierung kann von einem anderen Gerät stammen.",
-    "measurements": "Es gibt einen neueren Geräteupload. In Garmin Connect prüfen, ob er neue Messwerte enthält.",
+    "watch": "Auch der Geräteupload ist veraltet. Bei getragener Uhr Garmin Connect prüfen.",
+    "unknown_upload": "Der Kontoabgleich kann von einem anderen Gerät stammen.",
+    "measurements": "Neuer Geräteupload vorhanden. Messwerte in Garmin Connect prüfen.",
     "summary": "Der Tagesbericht ist älter als der Geräteupload. Den nächsten Abgleich mit Garmin Connect abwarten.",
 }
 SYNC_HELP = {
@@ -323,7 +323,7 @@ class ArchiveAlerts:
                 "Uhr prüfen"
                 if reason == "watch"
                 else SYNC_LABELS.get(reason, "Messwerte prüfen"),
-                f"Seit mindestens {hours} Stunden fehlen neue Messwerte. "
+                f"Seit mindestens {hours}h keine neuen Messwerte. "
                 + STALE_HELP.get(reason, ""),
             )
         if status is None:
@@ -334,7 +334,7 @@ class ArchiveAlerts:
             "storage",
             disk if disk and disk != "OK" else None,
             "Speicher prüfen",
-            "Der freie Platz reicht nicht für Speicherreserve und Update-Puffer. Vor Import oder Update freien Platz prüfen.",
+            "Zu wenig Platz für Reserve und Update-Puffer. Vor Import oder Update Speicher prüfen.",
             delay=disk == "Vor Update Platz prüfen",
         )
         integrity = status.get("integrity_status")

@@ -143,6 +143,15 @@ class ArchiveSensor(SensorEntity):
                 self._attr_extra_state_attributes = (
                     {"measurement_date": measured} if measured else {}
                 )
+            elif self.key in {
+                "steps_today",
+                "step_goal",
+                "floors",
+                "floors_goal",
+                "ascent_m",
+            }:
+                # The history task can publish the same daily snapshot after midnight.
+                self._attr_extra_state_attributes = {"measurement_date": data["day"]}
             return
         publication = self.coordinator.publication()
         value = data["status"].get(self.key)

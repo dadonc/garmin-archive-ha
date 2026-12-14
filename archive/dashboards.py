@@ -63,7 +63,7 @@ def generate(folder, prefix):
             ),
             panel(
                 "Synchronisierung",
-                "SELECT key AS Merkmal,value AS Stand FROM archive_status WHERE key IN ('last_sync','import_status')",
+                "SELECT CASE key WHEN 'last_sync' THEN 'Letzter Abgleich' WHEN 'import_status' THEN 'Importstatus' END AS Merkmal,value AS Stand FROM archive_status WHERE key IN ('last_sync','import_status')",
                 "table",
             ),
         ],
@@ -161,7 +161,7 @@ def generate(folder, prefix):
     ]
     daily["training"] = [
         panel(
-            "Persönliche Rekorde in Garmin Connect",
+            "Rekorde · Garmin Connect",
             """SELECT coalesce(a.day,r.day) AS Datum,coalesce(r.document->>'personalRecordType',a.document->>'personalRecordType') AS Rekord,
             coalesce(a.document->>'value',r.document->>'value') AS Garmin_Quellwert,
             coalesce(a.document->>'current',r.document->>'current') AS Aktuell,
@@ -183,9 +183,9 @@ def generate(folder, prefix):
         )
     daily["training"].append(
         panel(
-            "Laufen · Tempo und mittlerer Messpuls",
+            "Laufen · Tempo & Ø Puls",
             """SELECT w.started AS Start, round((w.meters/1000)::numeric,2) AS km,
-        round((w.seconds*1000/(60*w.meters))::numeric,2) AS Minuten_pro_km,
+        round((w.seconds*1000/(60*w.meters))::numeric,2) AS "min/km",
         round(avg((p.fields->>'hr')::numeric),1) AS Puls,count(p.fields->>'hr') AS Messwerte
         FROM workout w LEFT JOIN workout_point p ON p.workout_id=w.id AND p.kind='record'
         WHERE w.active AND w.sport_group='running' AND w.meters>0 AND w.seconds>0 AND $__timeFilter(w.started)
